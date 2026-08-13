@@ -1,0 +1,185 @@
+{
+  "groups": [
+    {
+      "name": "dynamic.thread.pool",
+      "type": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties"
+    },
+    {
+      "name": "dynamic.thread.pool.redis",
+      "type": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$RedisConfig",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties",
+      "sourceMethod": "getRedis()"
+    },
+    {
+      "name": "smart.thread-pool",
+      "type": "com.YJ1ng.threadpool.sdk.config.LegacySmartThreadPoolProperties",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.LegacySmartThreadPoolProperties"
+    }
+  ],
+  "properties": [
+    {
+      "name": "dynamic.thread.pool.enabled",
+      "type": "java.lang.Boolean",
+      "description": "是否启用动态调整层（Redis 注册中心）；关闭后管理器仍独立可用，仅无动态调整与上报。",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties",
+      "defaultValue": false
+    },
+    {
+      "name": "dynamic.thread.pool.managed-scheduled-executor-jndi",
+      "type": "java.lang.String",
+      "description": "TongWeb 标准受管调度器 JNDI 名称。",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties",
+      "defaultValue": "java:comp\/DefaultManagedScheduledExecutorService"
+    },
+    {
+      "name": "dynamic.thread.pool.managed-thread-factory-jndi",
+      "type": "java.lang.String",
+      "description": "TongWeb 标准受管线程工厂 JNDI 名称。",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties",
+      "defaultValue": "java:comp\/DefaultManagedThreadFactory"
+    },
+    {
+      "name": "dynamic.thread.pool.pools",
+      "type": "java.util.Map<java.lang.String,com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$PoolConfig>",
+      "description": "线程池名称与线程池参数的映射。",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties"
+    },
+    {
+      "name": "dynamic.thread.pool.redis.connect-timeout",
+      "type": "java.lang.Integer",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$RedisConfig",
+      "defaultValue": 10000
+    },
+    {
+      "name": "dynamic.thread.pool.redis.host",
+      "type": "java.lang.String",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$RedisConfig",
+      "defaultValue": "localhost"
+    },
+    {
+      "name": "dynamic.thread.pool.redis.idle-timeout",
+      "type": "java.lang.Integer",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$RedisConfig",
+      "defaultValue": 10000
+    },
+    {
+      "name": "dynamic.thread.pool.redis.keep-alive",
+      "type": "java.lang.Boolean",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$RedisConfig",
+      "defaultValue": true
+    },
+    {
+      "name": "dynamic.thread.pool.redis.min-idle-size",
+      "type": "java.lang.Integer",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$RedisConfig",
+      "defaultValue": 10
+    },
+    {
+      "name": "dynamic.thread.pool.redis.password",
+      "type": "java.lang.String",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$RedisConfig"
+    },
+    {
+      "name": "dynamic.thread.pool.redis.ping-interval",
+      "type": "java.lang.Integer",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$RedisConfig",
+      "defaultValue": 0
+    },
+    {
+      "name": "dynamic.thread.pool.redis.pool-size",
+      "type": "java.lang.Integer",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$RedisConfig",
+      "defaultValue": 64
+    },
+    {
+      "name": "dynamic.thread.pool.redis.port",
+      "type": "java.lang.Integer",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$RedisConfig",
+      "defaultValue": 6379
+    },
+    {
+      "name": "dynamic.thread.pool.redis.retry-attempts",
+      "type": "java.lang.Integer",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$RedisConfig",
+      "defaultValue": 3
+    },
+    {
+      "name": "dynamic.thread.pool.redis.retry-interval",
+      "type": "java.lang.Integer",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$RedisConfig",
+      "defaultValue": 1000
+    },
+    {
+      "name": "dynamic.thread.pool.require-managed-scheduled-executor",
+      "type": "java.lang.Boolean",
+      "description": "是否强制要求受管恢复\/上报调度器；默认关闭以兼容普通 Tomcat。",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties",
+      "defaultValue": false
+    },
+    {
+      "name": "dynamic.thread.pool.require-managed-thread-factory",
+      "type": "java.lang.Boolean",
+      "description": "线程资源查找失败时是否必须阻止启动。默认关闭，以便同一构件同时支持 Tomcat 和 TongWeb： TongWeb 中自动使用标准 JNDI 受管资源，Tomcat 中回退到由 Starter 管理的本地线程。",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties",
+      "defaultValue": false
+    },
+    {
+      "name": "dynamic.thread.pool.shutdown-await-millis",
+      "type": "java.lang.Long",
+      "description": "停止时等待所有线程池结束的总时间，单位毫秒。",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties",
+      "defaultValue": 60000
+    },
+    {
+      "name": "dynamic.thread.pool.timeout-scheduler-threads",
+      "type": "java.lang.Integer",
+      "description": "专门负责触发任务超时检查的调度线程数，允许范围 1 至 16。",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties",
+      "defaultValue": 1
+    },
+    {
+      "name": "smart.thread-pool.managed-scheduled-executor-jndi",
+      "type": "java.lang.String",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.LegacySmartThreadPoolProperties",
+      "defaultValue": "java:comp\/DefaultManagedScheduledExecutorService"
+    },
+    {
+      "name": "smart.thread-pool.managed-thread-factory-jndi",
+      "type": "java.lang.String",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.LegacySmartThreadPoolProperties",
+      "defaultValue": "java:comp\/DefaultManagedThreadFactory"
+    },
+    {
+      "name": "smart.thread-pool.pools",
+      "type": "java.util.Map<java.lang.String,com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoProperties$PoolConfig>",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.LegacySmartThreadPoolProperties"
+    },
+    {
+      "name": "smart.thread-pool.require-managed-scheduled-executor",
+      "type": "java.lang.Boolean",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.LegacySmartThreadPoolProperties",
+      "defaultValue": false
+    },
+    {
+      "name": "smart.thread-pool.require-managed-thread-factory",
+      "type": "java.lang.Boolean",
+      "description": "The generic component must also start in an ordinary Tomcat JVM. A container-managed factory can still be required explicitly when the application is deployed to a Jakarta Concurrency capable container.",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.LegacySmartThreadPoolProperties",
+      "defaultValue": false
+    },
+    {
+      "name": "smart.thread-pool.shutdown-await-millis",
+      "type": "java.lang.Long",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.LegacySmartThreadPoolProperties",
+      "defaultValue": 60000
+    },
+    {
+      "name": "smart.thread-pool.timeout-scheduler-threads",
+      "type": "java.lang.Integer",
+      "sourceType": "com.YJ1ng.threadpool.sdk.config.LegacySmartThreadPoolProperties",
+      "defaultValue": 1
+    }
+  ],
+  "hints": []
+}

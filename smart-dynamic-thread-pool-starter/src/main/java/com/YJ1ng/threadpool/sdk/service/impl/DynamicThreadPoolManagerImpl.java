@@ -1,0 +1,237 @@
+package com.YJ1ng.threadpool.sdk.service.impl;
+import com.YJ1ng.threadpool.sdk.service.enums.ManagerState;
+import com.YJ1ng.threadpool.sdk.service.DynamicThreadPoolManager;
+import com.YJ1ng.threadpool.sdk.domain.PoolDefinition;
+
+import com.YJ1ng.threadpool.sdk.domain.CompletionSnapshot;
+import com.YJ1ng.threadpool.sdk.domain.PoolSnapshot;
+import com.YJ1ng.threadpool.sdk.domain.Submission;
+import com.YJ1ng.threadpool.sdk.domain.TaskOptions;
+import com.YJ1ng.threadpool.sdk.spi.ThreadContextCleaner;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** {@link DynamicThreadPoolManager} 的实现：持有状态，其余能力委托给协作组件。 */
+public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager {
+
+    final List<PoolDefinition> poolDefinitions;
+    final long shutdownAwaitMillis;
+    final int timeoutSchedulerThreads;
+    final ThreadFactory threadFactory;
+    final ScheduledExecutorService managedRecoveryScheduler;
+    final boolean managedRecoverySchedulerOwnedByContainer;
+
+    final ManagerCore core = new ManagerCore();
+    final ResultPublisher publisher = new ResultPublisher(this, core);
+    final TaskEngine taskEngine = new TaskEngine(core, publisher);
+    private final TaskSubmitter submitter;
+    private final PoolQuerySupport querySupport;
+    private final ManagerLifecycle lifecycle;
+
+    final AtomicReference<ManagerState> state = new AtomicReference<ManagerState>(ManagerState.NEW);
+    final Object lifecycleMonitor = new Object();
+    int activeSubmissions;
+    volatile Map<String, PoolRuntime> pools = Collections.emptyMap();
+    volatile ScheduledThreadPoolExecutor timeoutScheduler;
+    volatile ScheduledExecutorService recoveryScheduler;
+    volatile boolean recoverySchedulerOwned;
+    volatile ScheduledFuture<?> recoveryMonitorFuture;
+    volatile CountDownLatch shutdownCompleted = new CountDownLatch(1);
+    volatile List<ThreadPoolExecutor> lingeringExecutors = Collections.emptyList();
+    Thread shutdownOwner;
+
+    public DynamicThreadPoolManagerImpl(List<PoolDefinition> poolDefinitions,
+                                        long shutdownAwaitMillis,
+                                        int timeoutSchedulerThreads,
+                                        ThreadFactory threadFactory) {
+        this(poolDefinitions, shutdownAwaitMillis, timeoutSchedulerThreads,
+                threadFactory, null, false);
+    }
+
+    public DynamicThreadPoolManagerImpl(List<PoolDefinition> poolDefinitions,
+                                        long shutdownAwaitMillis,
+                                        int timeoutSchedulerThreads,
+                                        ThreadFactory threadFactory,
+                                        ScheduledExecutorService recoveryScheduler,
+                                        boolean recoverySchedulerManaged) {
+        this.poolDefinitions = poolDefinitions == null
+                ? Collections.<PoolDefinition>emptyList()
+                : new ArrayList<PoolDefinition>(poolDefinitions);
+        this.shutdownAwaitMillis = shutdownAwaitMillis;
+        this.timeoutSchedulerThreads = timeoutSchedulerThreads;
+        this.threadFactory = threadFactory;
+        this.managedRecoveryScheduler = recoveryScheduler;
+        this.managedRecoverySchedulerOwnedByContainer = recoverySchedulerManaged;
+        this.submitter = new TaskSubmitter(this);
+        this.querySupport = new PoolQuerySupport(this);
+        this.lifecycle = new ManagerLifecycle(this);
+    }
+
+    // ------------------------------------------------------------------
+    // 线程上下文清理器
+    // ------------------------------------------------------------------
+
+    @Override
+    public void configureThreadContextCleaners(List<ThreadContextCleaner> cleaners) {
+        if (cleaners == null) {
+            return;
+        }
+        for (ThreadContextCleaner cleaner : cleaners) {
+            if (cleaner != null) {
+                core.cleaners.addIfAbsent(cleaner);
+            }
+        }
+    }
+
+    @Override
+    public boolean registerThreadContextCleaner(ThreadContextCleaner cleaner) {
+        if (cleaner == null) {
+            throw new IllegalArgumentException("thread context cleaner must not be null");
+        }
+        return core.cleaners.addIfAbsent(cleaner);
+    }
+
+    @Override
+    public boolean unregisterThreadContextCleaner(ThreadContextCleaner cleaner) {
+        return cleaner != null && core.cleaners.remove(cleaner);
+    }
+
+    // ------------------------------------------------------------------
+    // 提交 / 取消 / 查询 / 调整（委托）
+    // ------------------------------------------------------------------
+
+    @Override
+    public Submission<Void> submit(String poolName, String taskKey, Runnable task) {
+        if (task == null) {
+            throw new IllegalArgumentException("task must not be null");
+        }
+        if (!beginSubmission()) {
+            return Submission.rejected(com.YJ1ng.threadpool.sdk.domain.SubmitStatus.SHUTDOWN,
+                    poolName, taskKey, "thread pool manager is not accepting tasks");
+        }
+        try {
+            return submitter.submit(poolName, taskKey, task);
+        } finally {
+            endSubmission();
+        }
+    }
+
+    @Override
+    public <T> Submission<T> submit(String poolName, TaskOptions options, Callable<T> task) {
+        if (task == null) {
+            throw new IllegalArgumentException("task must not be null");
+        }
+        if (!beginSubmission()) {
+            return Submission.rejected(com.YJ1ng.threadpool.sdk.domain.SubmitStatus.SHUTDOWN,
+                    poolName, options == null ? null : options.getTaskKey(),
+                    "thread pool manager is not accepting tasks");
+        }
+        try {
+            return submitter.submit(poolName, options, task);
+        } finally {
+            endSubmission();
+        }
+    }
+
+    @Override
+    public boolean cancel(String poolName, String taskKey, boolean mayInterruptIfRunning) {
+        return querySupport.cancel(poolName, taskKey, mayInterruptIfRunning);
+    }
+
+    @Override
+    public boolean isRunning(String poolName, String taskKey) {
+        return querySupport.isRunning(poolName, taskKey);
+    }
+
+    @Override
+    public List<String> getPoolNames() {
+        return querySupport.getPoolNames();
+    }
+
+    @Override
+    public PoolSnapshot getSnapshot(String poolName) {
+        return querySupport.getSnapshot(poolName);
+    }
+
+    @Override
+    public List<PoolSnapshot> getAllSnapshots() {
+        return querySupport.getAllSnapshots();
+    }
+
+    @Override
+    public CompletionSnapshot getCompletionSnapshot() {
+        return querySupport.getCompletionSnapshot();
+    }
+
+    @Override
+    public void updatePoolConfig(String poolName, int coreSize, int maxSize,
+                                 int queueCapacity, Long timeoutMillis) {
+        querySupport.updatePoolConfig(poolName, coreSize, maxSize, queueCapacity, timeoutMillis);
+    }
+
+    // ------------------------------------------------------------------
+    // 生命周期（委托）
+    // ------------------------------------------------------------------
+
+    @Override
+    public void start() {
+        lifecycle.initialize();
+    }
+
+    @Override
+    public void stop() {
+        lifecycle.shutdown();
+    }
+
+    @Override
+    public void stop(Runnable callback) {
+        try {
+            lifecycle.shutdown();
+        } finally {
+            callback.run();
+        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return lifecycle.isRunning();
+    }
+
+    @Override
+    public boolean isAutoStartup() {
+        return true;
+    }
+
+    @Override
+    public int getPhase() {
+        return Integer.MAX_VALUE;
+    }
+
+    private boolean beginSubmission() {
+        synchronized (lifecycleMonitor) {
+            if (state.get() != ManagerState.RUNNING) {
+                return false;
+            }
+            activeSubmissions++;
+            return true;
+        }
+    }
+
+    private void endSubmission() {
+        synchronized (lifecycleMonitor) {
+            activeSubmissions--;
+            lifecycleMonitor.notifyAll();
+        }
+    }
+}

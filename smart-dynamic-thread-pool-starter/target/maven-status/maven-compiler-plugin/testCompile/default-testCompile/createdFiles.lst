@@ -1,0 +1,8 @@
+com\YJ1ng\threadpool\sdk\config\AutoConfigurationCompatibilityTest.class
+com\YJ1ng\threadpool\sdk\config\AutoConfigurationCompatibilityTest$CustomRegistryConfiguration$1.class
+com\YJ1ng\threadpool\sdk\service\impl\DynamicThreadPoolManagerCompatibilityTest$RunThenRejectExecutor.class
+com\YJ1ng\threadpool\sdk\service\impl\DynamicThreadPoolManagerCompatibilityTest$QueueThenRejectExecutor.class
+com\YJ1ng\threadpool\sdk\config\AutoConfigurationCompatibilityTest$CustomRegistryConfiguration.class
+com\YJ1ng\threadpool\sdk\config\AutoConfigurationCompatibilityTest$FailingOwnershipProvider.class
+com\YJ1ng\threadpool\sdk\service\impl\DynamicThreadPoolManagerCompatibilityTest.class
+com\YJ1ng\threadpool\sdk\service\impl\DynamicThreadPoolManagerCompatibilityTest$1.class

@@ -1,0 +1,4 @@
+com\YJ1ng\demo\DemoApplication.class
+com\YJ1ng\demo\spi\TenantContextCleaner.class
+com\YJ1ng\demo\controller\OrderController.class
+com\YJ1ng\demo\context\TenantContext.class

@@ -1,0 +1,2 @@
+com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolAutoConfig
+com.YJ1ng.threadpool.sdk.config.DynamicThreadPoolRedisAutoConfig

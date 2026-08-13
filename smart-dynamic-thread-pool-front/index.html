@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>动态线程池监控中心</title>
+    <link rel="stylesheet" href="//unpkg.com/element-plus/dist/index.css" />
+    <script src="//unpkg.com/vue@3"></script>
+    <script src="//unpkg.com/element-plus"></script>
+    <script src="//unpkg.com/@element-plus/icons-vue"></script>
+    <script src="//unpkg.com/axios/dist/axios.min.js"></script>
+
+    <style>
+        :root { --el-color-primary: #409eff; --bg-color: #f0f2f5; }
+        body {
+            font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Arial, sans-serif;
+            margin: 0; padding: 0; background-color: var(--bg-color); color: #303133;
+        }
+        .header-bar {
+            background: #fff; box-shadow: 0 1px 4px rgba(0,21,41,.08); padding: 0 40px; height: 64px;
+            display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 100;
+        }
+        .logo { font-size: 20px; font-weight: 600; color: #1f2f3d; display: flex; align-items: center; gap: 10px; }
+        .logo-icon { color: var(--el-color-primary); }
+        .main-container { max-width: 1400px; margin: 24px auto; padding: 0 20px; }
+        .dashboard-card { background: #fff; border-radius: 8px; padding: 24px; box-shadow: 0 2px 12px 0 rgba(0,0,0,0.05); }
+        .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+    </style>
+</head>
+<body>
+
+<div id="app">
+    <div class="header-bar">
+        <div class="logo">
+            <el-icon class="logo-icon" :size="24"><Monitor /></el-icon>
+            <span>动态线程池监控中心</span>
+        </div>
+        <div><el-tag type="info" effect="plain">Admin Console v1.0</el-tag></div>
+    </div>
+
+    <div class="main-container">
+        <div class="dashboard-card">
+            <div class="toolbar">
+                <div style="display: flex; align-items: center; gap: 15px;">
+                    <h3 style="margin: 0; font-size: 18px; font-weight: 600;">线程池列表</h3>
+                    <el-tag v-if="loading" type="warning" size="small">数据加载中...</el-tag>
+                    <el-tag v-else type="success" size="small">数据已同步</el-tag>
+                </div>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <span style="font-size: 14px; color: #606266;">自动刷新 (3s)</span>
+                    <el-switch v-model="isAutoRefresh" @change="handleAutoRefresh"
+                               active-color="#13ce66" inactive-color="#ff4949"></el-switch>
+                    <el-button type="primary" :icon="RefreshIcon" circle @click="fetchData" :loading="loading"></el-button>
+                </div>
+            </div>
+
+            <el-table :data="tableData" style="width: 100%" v-loading="loading" stripe border
+                      :header-cell-style="{background:'#f5f7fa', color:'#606266'}">
+
+                <el-table-column prop="appName" label="应用名称" width="180" fixed>
+                    <template #default="scope"><el-tag>{{ scope.row.appName }}</el-tag></template>
+                </el-table-column>
+
+                <el-table-column prop="threadPoolName" label="线程池名称" min-width="180" fixed>
+                    <template #default="scope">
+                        <span style="font-weight: 600;">{{ scope.row.threadPoolName }}</span>
+                    </template>
+                </el-table-column>
+
+                <el-table-column label="核心 / 最大 线程数" width="160" align="center">
+                    <template #default="scope">
+                        <span style="color: #409eff; font-weight: bold;">{{ scope.row.corePoolSize }}</span>
+                        <span style="margin: 0 5px; color: #909399;">/</span>
+                        <span>{{ scope.row.maximumPoolSize }}</span>
+                    </template>
+                </el-table-column>
+
+                <el-table-column label="活跃线程占比" width="200">
+                    <template #default="scope">
+                        <div style="display: flex; align-items: center;">
+                            <el-progress :percentage="calculatePercentage(scope.row.activeCount, scope.row.maximumPoolSize)"
+                                         :color="customColors" :stroke-width="10" style="width: 100%"></el-progress>
+                        </div>
+                        <div style="font-size: 12px; color: #909399; margin-top: 4px;">
+                            活跃: {{ scope.row.activeCount }} / 当前池: {{ scope.row.poolSize }}
+                        </div>
+                    </template>
+                </el-table-column>
+
+                <el-table-column label="队列积压情况" width="200">
+                    <template #default="scope">
+                        <div style="display: flex; align-items: center;">
+                            <el-progress :percentage="calculateQueuePercentage(scope.row.queueSize, scope.row.remainingCapacity)"
+                                         status="exception" :stroke-width="10" style="width: 100%"></el-progress>
+                        </div>
+                        <div style="font-size: 12px; color: #909399; margin-top: 4px;">
+                            类型: {{ formatQueueType(scope.row.queueType) }} (积压: {{ scope.row.queueSize }})
+                        </div>
+                    </template>
+                </el-table-column>
+
+                <el-table-column label="队列容量" prop="queueCapacity" width="110" sortable>
+                    <template #default="scope">
+                        <span style="font-weight: 600;">{{ scope.row.queueCapacity }}</span>
+                    </template>
+                </el-table-column>
+
+                <el-table-column label="剩余容量" prop="remainingCapacity" width="120" sortable>
+                    <template #default="scope">
+                        <span :style="{color: scope.row.remainingCapacity < 100 ? '#F56C6C' : '#67C23A'}">
+                            {{ scope.row.remainingCapacity }}
+                        </span>
+                    </template>
+                </el-table-column>
+
+                <el-table-column label="操作" width="100" fixed="right" align="center">
+                    <template #default="scope">
+                        <el-button type="primary" size="small" plain @click="openEditModal(scope.row)">
+                            <el-icon><Edit /></el-icon> 配置
+                        </el-button>
+                    </template>
+                </el-table-column>
+            </el-table>
+        </div>
+    </div>
+
+    <el-dialog v-model="dialogVisible" title="修改线程池配置" width="500px"
+               :close-on-click-modal="false" destroy-on-close>
+        <el-form :model="formData" label-width="120px" status-icon>
+            <el-form-item label="应用名称"><el-input v-model="formData.appName" disabled></el-input></el-form-item>
+            <el-form-item label="线程池名称"><el-input v-model="formData.threadPoolName" disabled></el-input></el-form-item>
+
+            <el-divider content-position="center">参数配置</el-divider>
+
+            <el-form-item label="核心线程数">
+                <el-input-number v-model="formData.corePoolSize" :min="1" :max="1000"></el-input-number>
+            </el-form-item>
+            <el-form-item label="最大线程数">
+                <el-input-number v-model="formData.maximumPoolSize" :min="1" :max="1000"></el-input-number>
+            </el-form-item>
+            <el-form-item label="队列容量">
+                <el-input-number v-model="formData.queueCapacity" :min="1" :max="10000"></el-input-number>
+            </el-form-item>
+        </el-form>
+
+        <template #footer>
+            <span class="dialog-footer">
+                <el-button @click="dialogVisible = false">取 消</el-button>
+                <el-button type="primary" @click="submitConfig" :loading="submitting">确认修改</el-button>
+            </span>
+        </template>
+    </el-dialog>
+</div>
+
+<script>
+    const { createApp, ref, onMounted, reactive } = Vue;
+    const { ElMessage, ElNotification } = ElementPlus;
+    const { Monitor, Refresh, Edit } = ElementPlusIconsVue;
+
+    const BASE_URL = 'http://localhost:8089/api/v1/dynamic/thread/pool/';
+
+    const app = createApp({
+        components: { Monitor, Refresh, Edit },
+        setup() {
+            const tableData = ref([]);
+            const loading = ref(false);
+            const isAutoRefresh = ref(false);
+            const timer = ref(null);
+            const RefreshIcon = Refresh;
+
+            const dialogVisible = ref(false);
+            const submitting = ref(false);
+            const formData = reactive({
+                appName: '', threadPoolName: '', corePoolSize: 0, maximumPoolSize: 0, queueCapacity: 0
+            });
+
+            const customColors = [
+                { color: '#67C23A', percentage: 40 },
+                { color: '#E6A23C', percentage: 70 },
+                { color: '#F56C6C', percentage: 100 },
+            ];
+
+            const fetchData = async () => {
+                loading.value = true;
+                try {
+                    const res = await axios.get(BASE_URL + 'query_thread_pool_list');
+                    if (res.data.code === "0000" && Array.isArray(res.data.data)) {
+                        tableData.value = res.data.data;
+                    } else {
+                        ElMessage.error(res.data.info || '数据格式错误');
+                    }
+                } catch (err) {
+                    console.error(err);
+                    ElMessage.error('无法连接到服务器');
+                } finally {
+                    if (isAutoRefresh.value) {
+                        setTimeout(() => loading.value = false, 500);
+                    } else {
+                        loading.value = false;
+                    }
+                }
+            };
+
+            const handleAutoRefresh = (val) => {
+                if (val) {
+                    fetchData();
+                    timer.value = setInterval(fetchData, 3000);
+                    ElMessage.success('自动刷新已开启');
+                } else {
+                    clearInterval(timer.value);
+                    timer.value = null;
+                    ElMessage.info('自动刷新已停止');
+                }
+            };
+
+            const openEditModal = async (row) => {
+                const { appName, threadPoolName } = row;
+                try {
+                    const res = await axios.get(BASE_URL + 'query_thread_pool_config', {
+                        params: { appName, threadPoolName }
+                    });
+                    if (res.data.code === "0000" && res.data.data) {
+                        const data = res.data.data;
+                        formData.appName = data.appName;
+                        formData.threadPoolName = data.threadPoolName;
+                        formData.corePoolSize = data.corePoolSize;
+                        formData.maximumPoolSize = data.maximumPoolSize;
+                        formData.queueCapacity = data.queueCapacity;
+                        dialogVisible.value = true;
+                    } else {
+                        ElMessage.error(res.data.info || '获取配置详情失败');
+                    }
+                } catch (err) {
+                    ElMessage.error('获取配置详情失败');
+                }
+            };
+
+            const submitConfig = async () => {
+                submitting.value = true;
+                try {
+                    const payload = {
+                        appName: formData.appName,
+                        threadPoolName: formData.threadPoolName,
+                        corePoolSize: Number(formData.corePoolSize),
+                        maximumPoolSize: Number(formData.maximumPoolSize),
+                        queueCapacity: Number(formData.queueCapacity)
+                    };
+                    const res = await axios.post(BASE_URL + 'update_thread_pool_config', payload);
+                    if (res.data.code === "0000") {
+                        ElNotification({ title: '成功', message: '线程池配置已更新下发', type: 'success' });
+                        dialogVisible.value = false;
+                        fetchData();
+                    } else {
+                        ElMessage.error('更新失败: ' + res.data.info);
+                    }
+                } catch (err) {
+                    ElMessage.error('更新请求异常');
+                } finally {
+                    submitting.value = false;
+                }
+            };
+
+            const calculatePercentage = (num, total) => {
+                if (!total || total === 0) return 0;
+                return Math.min(Math.round((num / total) * 100), 100);
+            };
+            const calculateQueuePercentage = (queueSize, remainingCapacity) => {
+                const total = queueSize + remainingCapacity;
+                if (total === 0) return 0;
+                return Math.min(Math.round((queueSize / total) * 100), 100);
+            };
+            const formatQueueType = (type) => {
+                if (!type) return 'Unknown';
+                if (type.includes("LinkedBlockingQueue")) return "LinkedBlocking";
+                if (type.includes("ArrayBlockingQueue")) return "ArrayBlocking";
+                if (type.includes("SynchronousQueue")) return "Synchronous";
+                return "Unknown";
+            };
+
+            onMounted(() => { fetchData(); });
+
+            return {
+                tableData, loading, isAutoRefresh, RefreshIcon, dialogVisible, formData, submitting, customColors,
+                handleAutoRefresh, fetchData, openEditModal, submitConfig,
+                calculatePercentage, calculateQueuePercentage, formatQueueType
+            };
+        }
+    });
+
+    app.use(ElementPlus);
+    app.mount('#app');
+</script>
+</body>
+</html>

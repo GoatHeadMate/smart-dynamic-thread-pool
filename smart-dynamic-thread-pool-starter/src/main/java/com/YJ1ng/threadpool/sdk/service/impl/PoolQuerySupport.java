@@ -1,0 +1,155 @@
+package com.YJ1ng.threadpool.sdk.service.impl;
+import com.YJ1ng.threadpool.sdk.common.ResizableCapacityLinkedBlockingQueue;
+import com.YJ1ng.threadpool.sdk.common.ManagerUtils;
+import com.YJ1ng.threadpool.sdk.common.ManagerConstants;
+
+import com.YJ1ng.threadpool.sdk.domain.CompletionSnapshot;
+import com.YJ1ng.threadpool.sdk.domain.PoolSnapshot;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.TreeSet;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+
+/** 线程池的查询、快照与运行时动态调整。 */
+final class PoolQuerySupport {
+
+    private final DynamicThreadPoolManagerImpl manager;
+
+    PoolQuerySupport(DynamicThreadPoolManagerImpl manager) {
+        this.manager = manager;
+    }
+
+    boolean cancel(String poolName, String taskKey, boolean mayInterruptIfRunning) {
+        String normalizedPoolName = ManagerUtils.normalizePoolName(poolName);
+        if (manager.pools.get(normalizedPoolName) == null) {
+            throw new IllegalArgumentException("smart thread pool does not exist: " + normalizedPoolName);
+        }
+        String normalizedTaskKey = ManagerUtils.trimToNull(taskKey);
+        if (normalizedTaskKey == null) {
+            return false;
+        }
+        TaskHandle<?> handle = manager.core.runningTasks.get(
+                new TaskIdentity(normalizedPoolName, normalizedTaskKey));
+        if (handle == null) {
+            return false;
+        }
+        return manager.taskEngine.cancelResultFuture(handle, mayInterruptIfRunning, true);
+    }
+
+    boolean isRunning(String poolName, String taskKey) {
+        String normalizedTaskKey = ManagerUtils.trimToNull(taskKey);
+        if (normalizedTaskKey == null) {
+            return false;
+        }
+        return manager.core.runningTasks.containsKey(new TaskIdentity(
+                ManagerUtils.normalizePoolName(poolName), normalizedTaskKey));
+    }
+
+    List<String> getPoolNames() {
+        return new ArrayList<String>(new TreeSet<String>(manager.pools.keySet()));
+    }
+
+    PoolSnapshot getSnapshot(String poolName) {
+        PoolRuntime runtime = manager.pools.get(ManagerUtils.normalizePoolName(poolName));
+        if (runtime == null) {
+            throw new IllegalArgumentException("smart thread pool does not exist: " + poolName);
+        }
+        return PoolFactory.buildSnapshot(runtime);
+    }
+
+    List<PoolSnapshot> getAllSnapshots() {
+        List<String> names = getPoolNames();
+        List<PoolSnapshot> snapshots = new ArrayList<PoolSnapshot>(names.size());
+        for (String name : names) {
+            snapshots.add(PoolFactory.buildSnapshot(manager.pools.get(name)));
+        }
+        return snapshots;
+    }
+
+    CompletionSnapshot getCompletionSnapshot() {
+        ThreadPoolExecutor executor = manager.core.completionExecutor;
+        int availablePermits = 0;
+        for (PoolRuntime runtime : manager.pools.values()) {
+            availablePermits += runtime.completionPermits.availablePermits();
+        }
+        if (executor == null) {
+            return new CompletionSnapshot(0, 0, 0, 0, 0, availablePermits,
+                    manager.core.completionHandoffRetryCount.get(),
+                    manager.core.completionFallbackCount.get(),
+                    manager.core.completionAbandonedCount.get(),
+                    "UNAVAILABLE", 0L, 0L, 0L, 0);
+        }
+        ExecutorRecovery recovery = manager.core.completionRecovery;
+        return new CompletionSnapshot(executor.getPoolSize(), executor.getMaximumPoolSize(),
+                executor.getActiveCount(), executor.getQueue().size(),
+                executor.getQueue().remainingCapacity(), availablePermits,
+                manager.core.completionHandoffRetryCount.get(),
+                manager.core.completionFallbackCount.get(),
+                manager.core.completionAbandonedCount.get(),
+                recovery == null ? "UNAVAILABLE" : recovery.stateName(),
+                recovery == null ? 0L : recovery.getAttemptCount(),
+                recovery == null ? 0L : recovery.getSuccessCount(),
+                recovery == null ? 0L : recovery.getFailureCount(),
+                recovery == null ? 0 : recovery.getConsecutiveFailures());
+    }
+
+    void updatePoolConfig(String poolName, int coreSize, int maxSize,
+                          int queueCapacity, Long timeoutMillis) {
+        String normalizedPoolName = ManagerUtils.normalizePoolName(poolName);
+        PoolRuntime runtime = manager.pools.get(normalizedPoolName);
+        if (runtime == null) {
+            throw new IllegalArgumentException("smart thread pool does not exist: " + normalizedPoolName);
+        }
+        if (coreSize <= 0 || coreSize > ManagerConstants.MAX_POOL_THREADS) {
+            throw new IllegalArgumentException("coreSize must be in (0, "
+                    + ManagerConstants.MAX_POOL_THREADS + "]: " + normalizedPoolName);
+        }
+        if (maxSize < coreSize || maxSize > ManagerConstants.MAX_POOL_THREADS) {
+            throw new IllegalArgumentException("maxSize must be in [coreSize, "
+                    + ManagerConstants.MAX_POOL_THREADS + "]: " + normalizedPoolName);
+        }
+        if (queueCapacity < 0 || queueCapacity > ManagerConstants.MAX_QUEUE_CAPACITY) {
+            throw new IllegalArgumentException("queueCapacity must be in [0, "
+                    + ManagerConstants.MAX_QUEUE_CAPACITY + "]: " + normalizedPoolName);
+        }
+        if (timeoutMillis != null && timeoutMillis < 0L) {
+            throw new IllegalArgumentException("timeoutMillis must be greater than or equal to zero: "
+                    + normalizedPoolName);
+        }
+
+        ThreadPoolExecutor executor = runtime.executor;
+        BlockingQueue<Runnable> queue = executor.getQueue();
+        if (queueCapacity > 0 && !(queue instanceof ResizableCapacityLinkedBlockingQueue)) {
+            throw new IllegalArgumentException("queue capacity cannot be changed for queue type: "
+                    + queue.getClass().getSimpleName());
+        }
+        synchronized (runtime) {
+            int totalCore = 0;
+            for (PoolRuntime candidate : manager.pools.values()) {
+                totalCore += candidate == runtime ? coreSize : candidate.executor.getCorePoolSize();
+            }
+            if (totalCore > ManagerConstants.MAX_TOTAL_CORE_THREADS) {
+                throw new IllegalArgumentException("total smart thread pool coreSize must not exceed "
+                        + ManagerConstants.MAX_TOTAL_CORE_THREADS);
+            }
+
+            int originalMax = executor.getMaximumPoolSize();
+            if (maxSize >= originalMax) {
+                executor.setMaximumPoolSize(maxSize);
+                executor.setCorePoolSize(coreSize);
+            } else {
+                executor.setCorePoolSize(coreSize);
+                executor.setMaximumPoolSize(maxSize);
+            }
+
+            if (queueCapacity > 0) {
+                ((ResizableCapacityLinkedBlockingQueue<Runnable>) queue).setCapacity(queueCapacity);
+            }
+            if (timeoutMillis != null) {
+                runtime.defaultTimeoutMillis = timeoutMillis;
+            }
+        }
+    }
+}

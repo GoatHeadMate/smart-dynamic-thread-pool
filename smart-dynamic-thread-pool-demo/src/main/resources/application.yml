@@ -1,0 +1,26 @@
+server:
+  port: 8095
+
+spring:
+  application:
+    name: smart-dynamic-thread-pool-demo
+
+# 动态线程池配置
+dynamic:
+  thread:
+    pool:
+      enabled: false          # 无 Redis 先这样跑；有 Redis 改为 true 并填下面的 redis
+      shutdown-await-millis: 60000
+      timeout-scheduler-threads: 1
+      # redis:
+      #   host: 127.0.0.1
+      #   port: 6379
+      #   password: yourpassword
+      pools:
+        order-worker:
+          core-size: 4
+          max-size: 8
+          queue-capacity: 100
+          keep-alive-seconds: 60
+          default-timeout-millis: 30000
+          thread-name-prefix: order-
