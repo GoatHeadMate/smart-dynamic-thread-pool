@@ -1,6 +1,7 @@
 package com.YJ1ng.threadpool.sdk.service.impl;
 import com.YJ1ng.threadpool.sdk.service.enums.TaskOutcome;
 import com.YJ1ng.threadpool.sdk.service.enums.TaskState;
+import com.YJ1ng.threadpool.sdk.domain.TaskRecoveryHints;
 
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
@@ -19,6 +20,12 @@ final class TaskHandle<T> {
     final String taskName;
     final String businessTaskKey;
     final TaskIdentity internalTaskKey;
+    final TaskRecoveryHints recoveryHints;
+    final long submittedAtEpochMillis;
+    final long submittedNanos;
+    private volatile long startedNanos;
+    private volatile long finishedNanos;
+    private volatile long lastStateChangeNanos;
 
     private volatile TaskResultFuture<T> resultFuture;
 
@@ -39,12 +46,17 @@ final class TaskHandle<T> {
                String poolName,
                String taskName,
                String businessTaskKey,
-               TaskIdentity internalTaskKey) {
+               TaskIdentity internalTaskKey,
+               TaskRecoveryHints recoveryHints) {
         this.runtime = runtime;
         this.poolName = poolName;
         this.taskName = taskName;
         this.businessTaskKey = businessTaskKey;
         this.internalTaskKey = internalTaskKey;
+        this.recoveryHints = recoveryHints == null ? TaskRecoveryHints.conservative() : recoveryHints;
+        this.submittedAtEpochMillis = System.currentTimeMillis();
+        this.submittedNanos = System.nanoTime();
+        this.lastStateChangeNanos = submittedNanos;
     }
 
     TaskResultFuture<T> getResultFuture() {
@@ -56,15 +68,27 @@ final class TaskHandle<T> {
     }
 
     boolean tryStart() {
-        return state.compareAndSet(TaskState.QUEUED, TaskState.RUNNING);
+        boolean started = state.compareAndSet(TaskState.QUEUED, TaskState.RUNNING);
+        if (started) {
+            startedNanos = System.nanoTime();
+            lastStateChangeNanos = startedNanos;
+        }
+        return started;
     }
 
     boolean tryCancelQueued() {
-        return state.compareAndSet(TaskState.QUEUED, TaskState.CANCELLED);
+        boolean cancelled = state.compareAndSet(TaskState.QUEUED, TaskState.CANCELLED);
+        if (cancelled) {
+            finishedNanos = System.nanoTime();
+            lastStateChangeNanos = finishedNanos;
+        }
+        return cancelled;
     }
 
     void markFinished() {
         state.set(TaskState.FINISHED);
+        finishedNanos = System.nanoTime();
+        lastStateChangeNanos = finishedNanos;
     }
 
     boolean isFinished() {
@@ -110,6 +134,23 @@ final class TaskHandle<T> {
     Thread getWorkerThread() {
         return workerThread;
     }
+
+    long queuedMillis(long nowNanos) {
+        long end = startedNanos == 0L ? nowNanos : startedNanos;
+        return Math.max(0L, (end - submittedNanos) / 1_000_000L);
+    }
+
+    long runningMillis(long nowNanos) {
+        if (startedNanos == 0L) {
+            return 0L;
+        }
+        long end = finishedNanos == 0L ? nowNanos : finishedNanos;
+        return Math.max(0L, (end - startedNanos) / 1_000_000L);
+    }
+
+    long getStartedNanos() { return startedNanos; }
+    long getFinishedNanos() { return finishedNanos; }
+    long getLastStateChangeNanos() { return lastStateChangeNanos; }
 
     void setTimeoutFuture(ScheduledFuture<?> future) {
         timeoutFuture.set(future);

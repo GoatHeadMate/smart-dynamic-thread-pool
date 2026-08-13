@@ -6,6 +6,9 @@ import com.YJ1ng.threadpool.sdk.common.ManagerUtils;
 import com.YJ1ng.threadpool.sdk.domain.Submission;
 import com.YJ1ng.threadpool.sdk.domain.SubmitStatus;
 import com.YJ1ng.threadpool.sdk.domain.TaskOptions;
+import com.YJ1ng.threadpool.sdk.domain.AdmissionMode;
+import com.YJ1ng.threadpool.sdk.domain.TaskPriority;
+import com.YJ1ng.threadpool.sdk.domain.TaskRecoveryHints;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -65,10 +68,18 @@ final class TaskSubmitter {
         String normalizedPoolName = ManagerUtils.normalizePoolName(poolName);
         String taskName = ManagerUtils.trimToDefault(options.getTaskName(), "anonymous-task");
         String businessKey = ManagerUtils.trimToNull(options.getTaskKey());
+        TaskPriority priority = options.getPriority() == null ? TaskPriority.NORMAL : options.getPriority();
 
         PoolRuntime runtime = manager.pools.get(normalizedPoolName);
         if (runtime == null) {
             throw new IllegalArgumentException("smart thread pool does not exist: " + normalizedPoolName);
+        }
+        if (runtime.admissionMode == AdmissionMode.PAUSED
+                || runtime.admissionMode == AdmissionMode.SHED_LOW_PRIORITY
+                && priority == TaskPriority.LOW) {
+            runtime.rejectedTaskCount.incrementAndGet();
+            return Submission.rejected(SubmitStatus.BUSY, normalizedPoolName, businessKey,
+                    "pool admission mode does not accept this task priority");
         }
         if (businessKey != null && manager.core.runningTasks.containsKey(
                 new TaskIdentity(normalizedPoolName, businessKey))) {
@@ -94,7 +105,10 @@ final class TaskSubmitter {
         final Map<String, String> callerMdc = ManagerUtils.copyMdc();
 
         final TaskHandle<T> handle = new TaskHandle<T>(runtime, normalizedPoolName,
-                taskName, businessKey, internalKey);
+                taskName, businessKey, internalKey,
+                new TaskRecoveryHints(options.getTaskType(), options.getDownstream(), priority,
+                        options.isIdempotent(), options.isSafeToCancelWhileQueued(),
+                        options.isSafeToInterruptWhenRunning()));
         TaskResultFuture<T> future = new TaskResultFuture<T>(new CancellationController() {
             @Override
             public boolean cancel(boolean mayInterruptIfRunning, boolean isolate) {

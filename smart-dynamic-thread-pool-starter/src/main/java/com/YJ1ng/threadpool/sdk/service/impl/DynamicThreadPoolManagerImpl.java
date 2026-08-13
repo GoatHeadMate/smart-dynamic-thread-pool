@@ -1,6 +1,14 @@
 package com.YJ1ng.threadpool.sdk.service.impl;
 import com.YJ1ng.threadpool.sdk.service.enums.ManagerState;
 import com.YJ1ng.threadpool.sdk.service.DynamicThreadPoolManager;
+import com.YJ1ng.threadpool.sdk.service.DynamicThreadPoolDiagnostics;
+import com.YJ1ng.threadpool.sdk.service.DynamicThreadPoolRecoveryControl;
+import com.YJ1ng.threadpool.sdk.service.RecoveryActionRequest;
+import com.YJ1ng.threadpool.sdk.service.RecoveryActionResult;
+import com.YJ1ng.threadpool.sdk.domain.DeadlockSnapshot;
+import com.YJ1ng.threadpool.sdk.domain.PoolHealingSnapshot;
+import com.YJ1ng.threadpool.sdk.domain.RunningTaskSnapshot;
+import com.YJ1ng.threadpool.sdk.domain.ThreadStackSnapshot;
 import com.YJ1ng.threadpool.sdk.domain.PoolDefinition;
 
 import com.YJ1ng.threadpool.sdk.domain.CompletionSnapshot;
@@ -23,7 +31,8 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** {@link DynamicThreadPoolManager} 的实现：持有状态，其余能力委托给协作组件。 */
-public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager {
+public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
+        DynamicThreadPoolDiagnostics, DynamicThreadPoolRecoveryControl {
 
     final List<PoolDefinition> poolDefinitions;
     final long shutdownAwaitMillis;
@@ -36,7 +45,9 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager {
     final ResultPublisher publisher = new ResultPublisher(this, core);
     final TaskEngine taskEngine = new TaskEngine(core, publisher);
     private final TaskSubmitter submitter;
-    private final PoolQuerySupport querySupport;
+    final PoolQuerySupport querySupport;
+    private final HealingQuerySupport healingQuerySupport;
+    private final HealingRecoverySupport healingRecoverySupport;
     private final ManagerLifecycle lifecycle;
 
     final AtomicReference<ManagerState> state = new AtomicReference<ManagerState>(ManagerState.NEW);
@@ -75,6 +86,8 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager {
         this.managedRecoverySchedulerOwnedByContainer = recoverySchedulerManaged;
         this.submitter = new TaskSubmitter(this);
         this.querySupport = new PoolQuerySupport(this);
+        this.healingQuerySupport = new HealingQuerySupport(this);
+        this.healingRecoverySupport = new HealingRecoverySupport(this, healingQuerySupport);
         this.lifecycle = new ManagerLifecycle(this);
     }
 
@@ -178,6 +191,36 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager {
     public void updatePoolConfig(String poolName, int coreSize, int maxSize,
                                  int queueCapacity, Long timeoutMillis) {
         querySupport.updatePoolConfig(poolName, coreSize, maxSize, queueCapacity, timeoutMillis);
+    }
+
+    @Override
+    public List<PoolHealingSnapshot> getHealingPoolSnapshots() {
+        return healingQuerySupport.getPoolSnapshots();
+    }
+
+    @Override
+    public PoolHealingSnapshot getHealingPoolSnapshot(String poolName) {
+        return healingQuerySupport.getPoolSnapshot(poolName);
+    }
+
+    @Override
+    public List<RunningTaskSnapshot> getRunningTaskSnapshots(String poolName, int limit) {
+        return healingQuerySupport.getRunningTasks(poolName, limit);
+    }
+
+    @Override
+    public List<ThreadStackSnapshot> getThreadStackSnapshots(String poolName, int maxDepth) {
+        return healingQuerySupport.getThreadStacks(poolName, maxDepth);
+    }
+
+    @Override
+    public DeadlockSnapshot detectDeadlock() {
+        return healingQuerySupport.detectDeadlock();
+    }
+
+    @Override
+    public RecoveryActionResult executeRecoveryAction(RecoveryActionRequest request) {
+        return healingRecoverySupport.executeRecoveryAction(request);
     }
 
     // ------------------------------------------------------------------

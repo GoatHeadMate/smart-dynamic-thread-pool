@@ -1,0 +1,13 @@
+package com.YJ1ng.threadpool.sdk.service;
+
+/** Starter 内部允许的有限恢复动作。 */
+public enum RecoveryAction {
+    TRIGGER_WORKER_RECOVERY,
+    CANCEL_OVERDUE_QUEUED_TASKS,
+    INTERRUPT_SAFE_RUNNING_TASK,
+    SET_ADMISSION_NORMAL,
+    SET_ADMISSION_SHED_LOW_PRIORITY,
+    SET_ADMISSION_PAUSED,
+    TEMPORARY_RESIZE,
+    RESTORE_BASELINE_CONFIG
+}

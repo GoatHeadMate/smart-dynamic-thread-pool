@@ -47,7 +47,7 @@ public class DynamicThreadPoolAutoConfig {
 
     @Bean
     @ConditionalOnMissingBean(DynamicThreadPoolManager.class)
-    public DynamicThreadPoolManager dynamicThreadPoolManager(
+    public DynamicThreadPoolManagerImpl dynamicThreadPoolManager(
             DynamicThreadPoolAutoProperties properties,
             LegacySmartThreadPoolProperties legacyProperties,
             ConfigurableEnvironment environment,
@@ -141,7 +141,7 @@ public class DynamicThreadPoolAutoConfig {
                     config.getThreadNamePrefix()));
         }
 
-        DynamicThreadPoolManager manager = new DynamicThreadPoolManagerImpl(
+        DynamicThreadPoolManagerImpl manager = new DynamicThreadPoolManagerImpl(
                 definitions,
                 effectiveProperties.getShutdownAwaitMillis(),
                 effectiveProperties.getTimeoutSchedulerThreads(),

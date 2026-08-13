@@ -215,7 +215,8 @@ final class PoolFactory {
         executor.prestartAllCoreThreads();
         ExecutorRecovery recovery = new ExecutorRecovery("business executor " + def.name);
         recovery.attach(executor);
-        return new PoolRuntime(def.name, def.defaultTimeoutMillis, executor, recovery, completionCapacity);
+        return new PoolRuntime(def.name, def.defaultTimeoutMillis, executor, recovery,
+                completionCapacity, prefix);
     }
 
     static PoolSnapshot buildSnapshot(PoolRuntime runtime) {

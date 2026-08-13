@@ -21,6 +21,9 @@
 
     <modules>
         <module>smart-dynamic-thread-pool-starter</module>
+        <module>smart-dynamic-thread-pool-healing-contract</module>
+        <module>smart-dynamic-thread-pool-healing-probe</module>
+        <module>smart-dynamic-thread-pool-healing-agent</module>
         <module>smart-dynamic-thread-pool-demo</module>
         <module>smart-dynamic-thread-pool-test</module>
         <module>smart-dynamic-thread-pool-admin</module>
@@ -31,6 +34,7 @@
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <redisson.version>3.26.0</redisson.version>
+        <agentscope.version>2.0.1</agentscope.version>
     </properties>
 
     <dependencyManagement>
@@ -44,6 +48,21 @@
                 <groupId>org.redisson</groupId>
                 <artifactId>redisson</artifactId>
                 <version>${redisson.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.YJ1ng</groupId>
+                <artifactId>smart-dynamic-thread-pool-healing-contract</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.agentscope</groupId>
+                <artifactId>agentscope-harness</artifactId>
+                <version>${agentscope.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.agentscope</groupId>
+                <artifactId>agentscope-extensions-model-dashscope</artifactId>
+                <version>${agentscope.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

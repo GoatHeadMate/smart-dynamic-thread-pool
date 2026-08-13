@@ -10,11 +10,23 @@ public final class TaskOptions {
     private final String taskName;
     private final String taskKey;
     private final Long timeoutMillis;
+    private final String taskType;
+    private final String downstream;
+    private final TaskPriority priority;
+    private final boolean idempotent;
+    private final boolean safeToCancelWhileQueued;
+    private final boolean safeToInterruptWhenRunning;
 
     private TaskOptions(Builder builder) {
         this.taskName = builder.taskName;
         this.taskKey = builder.taskKey;
         this.timeoutMillis = builder.timeoutMillis;
+        this.taskType = builder.taskType;
+        this.downstream = builder.downstream;
+        this.priority = builder.priority;
+        this.idempotent = builder.idempotent;
+        this.safeToCancelWhileQueued = builder.safeToCancelWhileQueued;
+        this.safeToInterruptWhenRunning = builder.safeToInterruptWhenRunning;
     }
 
     /** 创建一个不带任务名称、业务 Key 和单任务超时覆盖值的 Builder。 */
@@ -40,10 +52,43 @@ public final class TaskOptions {
         return timeoutMillis;
     }
 
+    /** 任务类型，仅用于诊断和策略匹配，不会执行该字符串。 */
+    public String getTaskType() {
+        return taskType;
+    }
+
+    /** 任务依赖的下游名称，可为空。 */
+    public String getDownstream() {
+        return downstream;
+    }
+
+    /** 故障准入控制使用的优先级。 */
+    public TaskPriority getPriority() {
+        return priority;
+    }
+
+    public boolean isIdempotent() {
+        return idempotent;
+    }
+
+    public boolean isSafeToCancelWhileQueued() {
+        return safeToCancelWhileQueued;
+    }
+
+    public boolean isSafeToInterruptWhenRunning() {
+        return safeToInterruptWhenRunning;
+    }
+
     public static final class Builder {
         private String taskName;
         private String taskKey;
         private Long timeoutMillis;
+        private String taskType;
+        private String downstream;
+        private TaskPriority priority = TaskPriority.NORMAL;
+        private boolean idempotent;
+        private boolean safeToCancelWhileQueued;
+        private boolean safeToInterruptWhenRunning;
 
         private Builder() {
         }
@@ -71,6 +116,42 @@ public final class TaskOptions {
                 throw new IllegalArgumentException("timeoutMillis must be greater than or equal to zero");
             }
             this.timeoutMillis = timeoutMillis;
+            return this;
+        }
+
+        /** 设置用于诊断的稳定任务类型标识。 */
+        public Builder taskType(String taskType) {
+            this.taskType = taskType;
+            return this;
+        }
+
+        /** 设置任务依赖的下游标识。 */
+        public Builder downstream(String downstream) {
+            this.downstream = downstream;
+            return this;
+        }
+
+        /** 设置准入控制优先级；未设置时为 NORMAL。 */
+        public Builder priority(TaskPriority priority) {
+            this.priority = priority == null ? TaskPriority.NORMAL : priority;
+            return this;
+        }
+
+        /** 声明任务是否幂等；该声明仍需经过控制面策略校验。 */
+        public Builder idempotent(boolean idempotent) {
+            this.idempotent = idempotent;
+            return this;
+        }
+
+        /** 声明排队态任务是否可以被自动取消。 */
+        public Builder safeToCancelWhileQueued(boolean safe) {
+            this.safeToCancelWhileQueued = safe;
+            return this;
+        }
+
+        /** 声明运行态任务是否可以被自动中断。默认 false。 */
+        public Builder safeToInterruptWhenRunning(boolean safe) {
+            this.safeToInterruptWhenRunning = safe;
             return this;
         }
 

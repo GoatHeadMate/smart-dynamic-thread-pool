@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicLong;
+import com.YJ1ng.threadpool.sdk.service.RecoveryActionResult;
 
 /** 任务执行与结果发布共享的可变状态，以及线程上下文管理。 */
 final class ManagerCore {
@@ -27,6 +28,8 @@ final class ManagerCore {
     final AtomicLong completionHandoffRetryCount = new AtomicLong();
     final AtomicLong completionFallbackCount = new AtomicLong();
     final AtomicLong completionAbandonedCount = new AtomicLong();
+    final ConcurrentMap<String, RecoveryActionResult> recoveryCommandResults =
+            new ConcurrentHashMap<String, RecoveryActionResult>();
     volatile ThreadPoolExecutor completionExecutor;
     volatile ExecutorRecovery timeoutRecovery;
     volatile ExecutorRecovery completionRecovery;

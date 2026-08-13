@@ -1,0 +1,18 @@
+dynamic:
+  thread:
+    pool:
+      healing:
+        agent:
+          enabled: false
+          mode: ${HEALING_AGENT_MODE:observe}
+          model: ${HEALING_AGENT_MODEL:dashscope:qwen-plus}
+          max-iters: ${HEALING_AGENT_MAX_ITERS:4}
+          timeout: ${HEALING_AGENT_TIMEOUT:20s}
+          max-evidence-items: ${HEALING_AGENT_MAX_EVIDENCE_ITEMS:100}
+          command-signing-secret: ${HEALING_COMMAND_SIGNING_SECRET:}
+          command-expiration: ${HEALING_COMMAND_EXPIRATION:30s}
+          minimum-confidence: ${HEALING_MINIMUM_CONFIDENCE:80}
+          max-automatic-recovery-attempts: ${HEALING_MAX_AUTOMATIC_RECOVERY_ATTEMPTS:3}
+
+server:
+  port: ${HEALING_AGENT_PORT:18081}

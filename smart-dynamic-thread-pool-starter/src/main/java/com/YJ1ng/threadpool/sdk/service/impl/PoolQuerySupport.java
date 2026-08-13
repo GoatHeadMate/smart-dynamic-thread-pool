@@ -126,6 +126,10 @@ final class PoolQuerySupport {
                     + queue.getClass().getSimpleName());
         }
         synchronized (runtime) {
+            if (runtime.temporaryResizeExpiresAtMillis > 0L
+                    && runtime.temporaryResizeExpiresAtMillis <= System.currentTimeMillis()) {
+                runtime.temporaryResizeExpiresAtMillis = 0L;
+            }
             int totalCore = 0;
             for (PoolRuntime candidate : manager.pools.values()) {
                 totalCore += candidate == runtime ? coreSize : candidate.executor.getCorePoolSize();
@@ -150,6 +154,51 @@ final class PoolQuerySupport {
             if (timeoutMillis != null) {
                 runtime.defaultTimeoutMillis = timeoutMillis;
             }
+            runtime.configVersion.incrementAndGet();
+        }
+    }
+
+    boolean matchesConfigVersion(PoolRuntime runtime, long expectedConfigVersion) {
+        return expectedConfigVersion < 0L
+                || runtime.configVersion.get() == expectedConfigVersion;
+    }
+
+    void setAdmissionMode(PoolRuntime runtime, com.YJ1ng.threadpool.sdk.domain.AdmissionMode mode) {
+        synchronized (runtime) {
+            if (runtime.admissionMode != mode) {
+                runtime.admissionMode = mode;
+                runtime.configVersion.incrementAndGet();
+            }
+        }
+    }
+
+    void markTemporaryResize(PoolRuntime runtime, long expiresAtMillis) {
+        synchronized (runtime) {
+            runtime.temporaryResizeExpiresAtMillis = expiresAtMillis;
+        }
+    }
+
+    void restoreBaseline(PoolRuntime runtime) {
+        synchronized (runtime) {
+            ThreadPoolExecutor executor = runtime.executor;
+            int currentMax = executor.getMaximumPoolSize();
+            int baselineMax = runtime.baselineMaxSize;
+            if (baselineMax >= currentMax) {
+                executor.setMaximumPoolSize(baselineMax);
+                executor.setCorePoolSize(runtime.baselineCoreSize);
+            } else {
+                executor.setCorePoolSize(runtime.baselineCoreSize);
+                executor.setMaximumPoolSize(baselineMax);
+            }
+            BlockingQueue<Runnable> queue = executor.getQueue();
+            if (runtime.baselineQueueCapacity > 0
+                    && queue instanceof ResizableCapacityLinkedBlockingQueue) {
+                ((ResizableCapacityLinkedBlockingQueue<Runnable>) queue)
+                        .setCapacity(runtime.baselineQueueCapacity);
+            }
+            runtime.defaultTimeoutMillis = runtime.baselineDefaultTimeoutMillis;
+            runtime.temporaryResizeExpiresAtMillis = 0L;
+            runtime.configVersion.incrementAndGet();
         }
     }
 }
