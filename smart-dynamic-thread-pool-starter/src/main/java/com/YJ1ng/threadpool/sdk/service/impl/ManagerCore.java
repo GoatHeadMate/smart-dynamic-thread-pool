@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -28,6 +29,7 @@ final class ManagerCore {
     final AtomicLong completionHandoffRetryCount = new AtomicLong();
     final AtomicLong completionFallbackCount = new AtomicLong();
     final AtomicLong completionAbandonedCount = new AtomicLong();
+    final AtomicLong anonymousTaskSequence = new AtomicLong();
     final ConcurrentMap<String, RecoveryActionResult> recoveryCommandResults =
             new ConcurrentHashMap<String, RecoveryActionResult>();
     volatile ThreadPoolExecutor completionExecutor;
@@ -49,7 +51,14 @@ final class ManagerCore {
     }
 
     List<ThreadContextCleaner> snapshotThreadContextCleaners() {
+        if (cleaners.isEmpty()) {
+            return Collections.emptyList();
+        }
         return new ArrayList<ThreadContextCleaner>(cleaners);
+    }
+
+    long nextAnonymousTaskId() {
+        return anonymousTaskSequence.incrementAndGet();
     }
 
     Throwable clearThreadContexts(List<ThreadContextCleaner> snapshot, String phase) {

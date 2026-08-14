@@ -5,8 +5,10 @@ import com.YJ1ng.threadpool.sdk.domain.PoolSnapshot;
 import com.YJ1ng.threadpool.sdk.domain.Submission;
 import com.YJ1ng.threadpool.sdk.domain.TaskOptions;
 import com.YJ1ng.threadpool.sdk.service.DynamicThreadPoolManager;
+import com.YJ1ng.threadpool.sdk.service.enums.ManagerState;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -22,6 +24,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -232,6 +235,104 @@ class DynamicThreadPoolManagerCompatibilityTest {
     }
 
     @Test
+    void derivesCompletionCapacityFromConfiguredInFlightCapacity() throws Exception {
+        DynamicThreadPoolManagerImpl manager = new DynamicThreadPoolManagerImpl(
+                Collections.singletonList(new PoolDefinition(
+                        "worker", 1, 1, 128, 1, 0, false, "capacity-worker-")),
+                3000L,
+                1,
+                null);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch firstTaskStarted = new CountDownLatch(1);
+        List<Submission<Void>> accepted = new ArrayList<Submission<Void>>();
+        TaskOptions options = TaskOptions.builder().timeoutMillis(0).build();
+        try {
+            manager.start();
+            assertEquals(129, manager.getSnapshot("worker").getCompletionCapacity());
+            for (int i = 0; i < 129; i++) {
+                final int taskIndex = i;
+                Submission<Void> submission = manager.submit("worker", options, () -> {
+                    if (taskIndex == 0) {
+                        firstTaskStarted.countDown();
+                    }
+                    release.await();
+                    return null;
+                });
+                assertTrue(submission.isAccepted(), "unexpected rejection at task " + i);
+                accepted.add(submission);
+                if (i == 0) {
+                    assertTrue(firstTaskStarted.await(2, TimeUnit.SECONDS));
+                }
+            }
+
+            Submission<Void> overflow = manager.submit("worker", options, () -> null);
+            assertEquals(com.YJ1ng.threadpool.sdk.domain.SubmitStatus.BUSY,
+                    overflow.getStatus());
+
+            release.countDown();
+            for (Submission<Void> submission : accepted) {
+                submission.getFuture().get(3, TimeUnit.SECONDS);
+            }
+        } finally {
+            release.countDown();
+            manager.stop();
+        }
+    }
+
+    @Test
+    void shutdownWaitsForSubmissionAlreadyInsideExecutorHandoff() throws Exception {
+        DynamicThreadPoolManagerImpl manager = newManager(null, false);
+        BlockingExecuteExecutor blockingExecutor = new BlockingExecuteExecutor();
+        PoolRuntime original = null;
+        AtomicReference<Submission<String>> submission = new AtomicReference<Submission<String>>();
+        CountDownLatch stopped = new CountDownLatch(1);
+        Thread submitter = null;
+        Thread stopper = null;
+        try {
+            manager.start();
+            original = replaceWorkerExecutor(manager, blockingExecutor);
+            submitter = new Thread(() -> submission.set(manager.submit(
+                    "worker", TaskOptions.builder().timeoutMillis(0).build(), () -> "done")));
+            submitter.start();
+            assertTrue(blockingExecutor.executeEntered.await(2, TimeUnit.SECONDS));
+
+            stopper = new Thread(() -> {
+                manager.stop();
+                stopped.countDown();
+            });
+            stopper.start();
+            long stateDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (manager.state.get() != ManagerState.SHUTTING_DOWN
+                    && System.nanoTime() < stateDeadline) {
+                Thread.yield();
+            }
+            assertEquals(ManagerState.SHUTTING_DOWN, manager.state.get());
+            assertFalse(stopped.await(100, TimeUnit.MILLISECONDS));
+
+            blockingExecutor.releaseExecute.countDown();
+            assertTrue(stopped.await(3, TimeUnit.SECONDS));
+            submitter.join(3000L);
+            stopper.join(3000L);
+            assertEquals(0, manager.activeSubmissions.get());
+            assertNotNull(submission.get());
+            assertTrue(submission.get().isAccepted());
+        } finally {
+            blockingExecutor.releaseExecute.countDown();
+            if (submitter != null) {
+                submitter.join(3000L);
+            }
+            if (stopper != null) {
+                stopper.join(3000L);
+            }
+            manager.stop();
+            blockingExecutor.shutdownNow();
+            if (original != null) {
+                original.executor.shutdownNow();
+            }
+        }
+    }
+
+    @Test
     void abandonsQueuedCompletionDuringForcedShutdownAndReleasesPermit() throws Exception {
         DynamicThreadPoolManagerImpl manager = new DynamicThreadPoolManagerImpl(
                 Collections.singletonList(new PoolDefinition(
@@ -335,6 +436,27 @@ class DynamicThreadPoolManagerCompatibilityTest {
         public void execute(Runnable command) {
             getQueue().add(command);
             throw new RejectedExecutionException("simulated failure after enqueue");
+        }
+    }
+
+    private static class BlockingExecuteExecutor extends ThreadPoolExecutor {
+        private final CountDownLatch executeEntered = new CountDownLatch(1);
+        private final CountDownLatch releaseExecute = new CountDownLatch(1);
+
+        private BlockingExecuteExecutor() {
+            super(1, 1, 1L, TimeUnit.SECONDS, new LinkedBlockingQueue<Runnable>());
+        }
+
+        @Override
+        public void execute(Runnable command) {
+            executeEntered.countDown();
+            try {
+                releaseExecute.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RejectedExecutionException("interrupted while blocking execute", e);
+            }
+            super.execute(command);
         }
     }
 }

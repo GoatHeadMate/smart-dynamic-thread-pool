@@ -8,10 +8,23 @@ final class TaskIdentity {
 
     private final String poolName;
     private final String taskKey;
+    private final long anonymousTaskId;
 
     TaskIdentity(String poolName, String taskKey) {
+        this(poolName, taskKey, 0L);
+        if (taskKey == null) {
+            throw new IllegalArgumentException("business task key must not be null");
+        }
+    }
+
+    private TaskIdentity(String poolName, String taskKey, long anonymousTaskId) {
         this.poolName = poolName;
         this.taskKey = taskKey;
+        this.anonymousTaskId = anonymousTaskId;
+    }
+
+    static TaskIdentity anonymous(String poolName, long anonymousTaskId) {
+        return new TaskIdentity(poolName, null, anonymousTaskId);
     }
 
     @Override
@@ -23,13 +36,22 @@ final class TaskIdentity {
             return false;
         }
         TaskIdentity other = (TaskIdentity) candidate;
-        return poolName.equals(other.poolName) && taskKey.equals(other.taskKey);
+        if (!poolName.equals(other.poolName)) {
+            return false;
+        }
+        if (taskKey != null) {
+            return taskKey.equals(other.taskKey);
+        }
+        return other.taskKey == null && anonymousTaskId == other.anonymousTaskId;
     }
 
     @Override
     public int hashCode() {
         int result = poolName.hashCode();
-        return 31 * result + taskKey.hashCode();
+        if (taskKey != null) {
+            return 31 * result + taskKey.hashCode();
+        }
+        return 31 * result + Long.hashCode(anonymousTaskId);
     }
 
     String getPoolName() {

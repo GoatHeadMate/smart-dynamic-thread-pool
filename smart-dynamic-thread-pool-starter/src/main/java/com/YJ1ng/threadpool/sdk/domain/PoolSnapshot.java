@@ -13,6 +13,7 @@ public final class PoolSnapshot {
     private final int poolSize;
     private final int activeCount;
     private final String queueType;
+    private final boolean queueResizable;
     private final int queueSize;
     private final int queueCapacity;
     private final int queueRemainingCapacity;
@@ -81,6 +82,9 @@ public final class PoolSnapshot {
         this.poolSize = poolSize;
         this.activeCount = activeCount;
         this.queueType = queueType;
+        this.queueResizable = "RESIZABLE".equals(queueType)
+                || "ResizableCapacityLinkedBlockingQueue".equals(queueType)
+                || "PermitResizableBlockingQueue".equals(queueType);
         this.queueSize = queueSize;
         this.queueCapacity = queueCapacity;
         this.queueRemainingCapacity = queueRemainingCapacity;
@@ -120,6 +124,11 @@ public final class PoolSnapshot {
 
     public String getQueueType() {
         return queueType;
+    }
+
+    /** 是否允许在不替换执行器的前提下在线调整队列容量。 */
+    public boolean isQueueResizable() {
+        return queueResizable;
     }
 
     public int getQueueSize() {

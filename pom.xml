@@ -21,6 +21,7 @@
 
     <modules>
         <module>smart-dynamic-thread-pool-starter</module>
+        <module>smart-dynamic-thread-pool-benchmark</module>
         <module>smart-dynamic-thread-pool-healing-contract</module>
         <module>smart-dynamic-thread-pool-healing-probe</module>
         <module>smart-dynamic-thread-pool-healing-agent</module>
@@ -35,6 +36,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <redisson.version>3.26.0</redisson.version>
         <agentscope.version>2.0.1</agentscope.version>
+        <jmh.version>1.37</jmh.version>
     </properties>
 
     <dependencyManagement>

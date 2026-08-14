@@ -20,6 +20,7 @@
 | MDC 传递 | 提交时快照、执行时应用、结束后清空，日志可关联调用链 |
 | 优雅停机 | `SmartLifecycle` 多阶段有预算关闭，杜绝 ClassLoader 泄漏 |
 | 动态调整 | 运行期改 core/max/queue，经 Redis 下发、启动时恢复历史配置 |
+| 队列策略 | 默认 `RESIZABLE`；CPU 专用池可选固定容量 `ARRAY`，实验后端可选 `PERMIT` |
 | 可插拔 | 配置中心（`IRegistry`）、线程工厂（`ThreadFactoryProvider`）、上下文清理（`ThreadContextCleaner`）均可扩展 |
 
 ---
@@ -29,11 +30,15 @@
 ```
 smart-dynamic-thread-pool
 ├── smart-dynamic-thread-pool-starter   # 核心 SDK（自动装配）
+├── smart-dynamic-thread-pool-benchmark # JMH 性能基准（非生产依赖）
 ├── smart-dynamic-thread-pool-demo      # 使用示例（其他项目照着抄）
 ├── smart-dynamic-thread-pool-test      # 压测/验证应用
 ├── smart-dynamic-thread-pool-admin     # 管理台 REST（8089）
 └── smart-dynamic-thread-pool-front     # 监控前端（静态 HTML）
 ```
+
+详细的性能优化原则、验收门槛和回滚方案见
+[`docs/thread-pool-performance-optimization-design.md`](docs/thread-pool-performance-optimization-design.md)。
 
 starter 内部按功能分包：
 
@@ -109,6 +114,7 @@ dynamic:
       enabled: true             # 是否启用动态调整层(Redis)；无 Redis 设为 false
       shutdown-await-millis: 60000
       timeout-scheduler-threads: 1
+      completion-capacity: 0    # 0 = 按 max-size + queue-capacity 自动推导
       redis:
         host: 127.0.0.1
         port: 6379
@@ -118,6 +124,7 @@ dynamic:
           core-size: 4
           max-size: 8
           queue-capacity: 100
+          queue-type: RESIZABLE              # RESIZABLE 可动态改容量；ARRAY 固定容量
           keep-alive-seconds: 60
           default-timeout-millis: 30000   # 0 = 不启用超时
           thread-name-prefix: order-
@@ -152,10 +159,16 @@ if (sub.isAccepted()) {
 | `enabled` | boolean | `false` | 是否启用动态调整层(Redis)；显式设为 `true` 才连接 Redis |
 | `shutdown-await-millis` | long | `60000` | 停机等待线程池结束的总时间(ms) |
 | `timeout-scheduler-threads` | int | `1` | 超时检查调度线程数，范围 1~16 |
+| `completion-capacity` | int | `0` | 结果发布许可总容量；`0` 按所有池的 `max-size + queue-capacity` 自动推导，硬上限 65536 |
+| `performance.resizable-queue-implementation` | string | `LOCKED` | 可伸缩队列后端；`LOCKED` 为默认稳定实现，`PERMIT` 仅用于实验 |
 | `require-managed-thread-factory` | boolean | `false` | 是否强制要求容器受管线程工厂；TongWeb 可设为 `true` |
 | `require-managed-scheduled-executor` | boolean | `false` | 是否强制要求容器受管调度器；TongWeb 可设为 `true` |
 | `managed-thread-factory-jndi` | string | `java:comp/DefaultManagedThreadFactory` | 受管线程工厂 JNDI 名称 |
 | `managed-scheduled-executor-jndi` | string | `java:comp/DefaultManagedScheduledExecutorService` | 恢复巡检调度器 JNDI 名称 |
+
+`completion-capacity=0` 会让结果发布容量与已配置业务池的最大在途容量一致，避免旧版固定 64
+许可提前返回 `BUSY`。较大的容量会允许更多 `TaskHandle` 和 Future 同时留在内存中；如果业务更重视
+严格背压而不是突发接纳，可显式设置较小正数，但不能小于线程池数量。
 
 ### redis（`dynamic.thread.pool.redis.*`）
 
@@ -194,7 +207,16 @@ if (sub.isAccepted()) {
 > `ThreadFactoryProvider`，或使用其实际 JNDI 名称；否则建议让应用启动直接失败，避免误以为线程
 > 已由容器托管。
 
-> 约束：全部池 `core-size` 之和 ≤ 64；结果发布全局许可上限 64（即全局在途结果上限）。
+> 约束：全部池 `core-size` 之和 ≤ 64；结果发布全局许可上限 65536（即全局在途结果上限）。
+
+`queue-type` 是启动期配置：
+
+- `RESIZABLE`：默认值，兼容运行期修改队列容量；后端由 `performance.resizable-queue-implementation` 选择。
+- `ARRAY`：使用 JDK `ArrayBlockingQueue`，容量固定；运行期只能调整 core/max/timeout，修改队列容量会明确失败。
+- `queue-capacity: 0`：仍使用 `SynchronousQueue`，不排队。
+
+`PERMIT` 后端通过容量许可账本实现在线扩缩容，默认不启用；发生异常或性能不达标时，将配置退回
+`LOCKED` 并滚动重启即可回滚。
 
 ---
 

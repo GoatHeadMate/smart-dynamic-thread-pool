@@ -7,6 +7,8 @@ package com.YJ1ng.threadpool.sdk.domain;
  */
 public final class TaskOptions {
 
+    private static final TaskOptions DEFAULTS = new TaskOptions(new Builder());
+
     private final String taskName;
     private final String taskKey;
     private final Long timeoutMillis;
@@ -32,6 +34,14 @@ public final class TaskOptions {
     /** 创建一个不带任务名称、业务 Key 和单任务超时覆盖值的 Builder。 */
     public static Builder builder() {
         return new Builder();
+    }
+
+    /**
+     * 获取没有任务级覆盖项的不可变默认配置。
+     * 仅供框架内部复用；调用方需要配置字段时仍应使用 {@link #builder()}。
+     */
+    public static TaskOptions defaults() {
+        return DEFAULTS;
     }
 
     /** 空值或空白值在提交时转换为 {@code anonymous-task}。 */

@@ -52,6 +52,13 @@ public class DynamicThreadPoolService implements IDynamicThreadPoolService {
         if (entity == null || !applicationName.equals(entity.getAppName())) {
             return;
         }
+        PoolSnapshot current = manager.getSnapshot(entity.getThreadPoolName());
+        String requestedQueueType = entity.getQueueType();
+        if (requestedQueueType != null && !requestedQueueType.trim().isEmpty()
+                && !requestedQueueType.equalsIgnoreCase(current.getQueueType())) {
+            throw new IllegalArgumentException("queue type cannot be changed online: current="
+                    + current.getQueueType() + ", requested=" + requestedQueueType);
+        }
         manager.updatePoolConfig(entity.getThreadPoolName(),
                 entity.getCorePoolSize(),
                 entity.getMaximumPoolSize(),
@@ -98,6 +105,7 @@ public class DynamicThreadPoolService implements IDynamicThreadPoolService {
         entity.setActiveCount(snapshot.getActiveCount());
         entity.setPoolSize(snapshot.getPoolSize());
         entity.setQueueType(snapshot.getQueueType());
+        entity.setQueueResizable(snapshot.isQueueResizable());
         entity.setQueueSize(snapshot.getQueueSize());
         entity.setRemainingCapacity(snapshot.getQueueRemainingCapacity());
         return entity;

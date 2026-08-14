@@ -13,7 +13,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
@@ -38,11 +37,9 @@ final class TaskSubmitter {
         if (task == null) {
             throw new IllegalArgumentException("task must not be null");
         }
-        TaskOptions options = TaskOptions.builder()
-                .taskName(task.getClass().getSimpleName())
-                .taskKey(taskKey)
-                .build();
-        return submit(poolName, options, new Callable<Void>() {
+        final String taskName = task.getClass().getSimpleName();
+        final String businessKey = ManagerUtils.trimToNull(taskKey);
+        return submitNormalized(poolName, taskName, businessKey, TaskOptions.defaults(), new Callable<Void>() {
             @Override
             public Void call() {
                 task.run();
@@ -56,18 +53,25 @@ final class TaskSubmitter {
             throw new IllegalArgumentException("task must not be null");
         }
         if (options == null) {
-            options = TaskOptions.builder().build();
-        }
-        if (manager.state.get() != ManagerState.RUNNING) {
-            return Submission.rejected(SubmitStatus.SHUTDOWN,
-                    poolName == null ? null : poolName.trim(),
-                    ManagerUtils.trimToNull(options.getTaskKey()),
-                    "thread pool manager is not accepting tasks");
+            options = TaskOptions.defaults();
         }
 
-        String normalizedPoolName = ManagerUtils.normalizePoolName(poolName);
         String taskName = ManagerUtils.trimToDefault(options.getTaskName(), "anonymous-task");
         String businessKey = ManagerUtils.trimToNull(options.getTaskKey());
+        return submitNormalized(poolName, taskName, businessKey, options, task);
+    }
+
+    private <T> Submission<T> submitNormalized(String poolName,
+                                               String taskName,
+                                               String businessKey,
+                                               TaskOptions options,
+                                               final Callable<T> task) {
+        if (manager.state.get() != ManagerState.RUNNING) {
+            return Submission.rejected(SubmitStatus.SHUTDOWN,
+                    poolName == null ? null : poolName.trim(), businessKey,
+                    "thread pool manager is not accepting tasks");
+        }
+        String normalizedPoolName = ManagerUtils.normalizePoolName(poolName);
         TaskPriority priority = options.getPriority() == null ? TaskPriority.NORMAL : options.getPriority();
 
         PoolRuntime runtime = manager.pools.get(normalizedPoolName);
@@ -81,8 +85,10 @@ final class TaskSubmitter {
             return Submission.rejected(SubmitStatus.BUSY, normalizedPoolName, businessKey,
                     "pool admission mode does not accept this task priority");
         }
-        if (businessKey != null && manager.core.runningTasks.containsKey(
-                new TaskIdentity(normalizedPoolName, businessKey))) {
+        TaskIdentity internalKey = businessKey == null
+                ? TaskIdentity.anonymous(normalizedPoolName, manager.core.nextAnonymousTaskId())
+                : new TaskIdentity(normalizedPoolName, businessKey);
+        if (businessKey != null && manager.core.runningTasks.containsKey(internalKey)) {
             return Submission.rejected(SubmitStatus.DUPLICATE, normalizedPoolName, businessKey,
                     "a task with the same key is already running");
         }
@@ -99,16 +105,11 @@ final class TaskSubmitter {
                     "pool result publication capacity is full");
         }
 
-        TaskIdentity internalKey = new TaskIdentity(normalizedPoolName,
-                businessKey == null ? UUID.randomUUID().toString() : businessKey);
         long timeoutMillis = ManagerUtils.resolveTimeout(options, runtime.defaultTimeoutMillis);
         final Map<String, String> callerMdc = ManagerUtils.copyMdc();
 
         final TaskHandle<T> handle = new TaskHandle<T>(runtime, normalizedPoolName,
-                taskName, businessKey, internalKey,
-                new TaskRecoveryHints(options.getTaskType(), options.getDownstream(), priority,
-                        options.isIdempotent(), options.isSafeToCancelWhileQueued(),
-                        options.isSafeToInterruptWhenRunning()));
+                taskName, businessKey, internalKey, recoveryHints(options, priority));
         TaskResultFuture<T> future = new TaskResultFuture<T>(new CancellationController() {
             @Override
             public boolean cancel(boolean mayInterruptIfRunning, boolean isolate) {
@@ -226,6 +227,20 @@ final class TaskSubmitter {
                                         final TaskHandle<T> handle) {
         return Submission.accepted(poolName, businessKey, handle.getResultFuture(),
                 mayInterrupt -> manager.taskEngine.cancelResultFuture(handle, mayInterrupt, true));
+    }
+
+    private static TaskRecoveryHints recoveryHints(TaskOptions options, TaskPriority priority) {
+        if (options.getTaskType() == null
+                && options.getDownstream() == null
+                && priority == TaskPriority.NORMAL
+                && !options.isIdempotent()
+                && !options.isSafeToCancelWhileQueued()
+                && !options.isSafeToInterruptWhenRunning()) {
+            return TaskRecoveryHints.DEFAULT_OPTIONS;
+        }
+        return new TaskRecoveryHints(options.getTaskType(), options.getDownstream(), priority,
+                options.isIdempotent(), options.isSafeToCancelWhileQueued(),
+                options.isSafeToInterruptWhenRunning());
     }
 
     /**

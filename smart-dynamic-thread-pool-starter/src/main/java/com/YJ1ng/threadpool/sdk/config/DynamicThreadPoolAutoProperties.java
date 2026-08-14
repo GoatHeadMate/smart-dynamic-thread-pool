@@ -1,5 +1,6 @@
 package com.YJ1ng.threadpool.sdk.config;
 
+import com.YJ1ng.threadpool.sdk.domain.QueueType;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.util.LinkedHashMap;
@@ -22,6 +23,15 @@ public class DynamicThreadPoolAutoProperties {
 
     /** 专门负责触发任务超时检查的调度线程数，允许范围 1 至 16。 */
     private int timeoutSchedulerThreads = 1;
+
+    /**
+     * 结果发布许可总容量。0 表示按所有线程池的 maxSize + queueCapacity 自动推导；
+     * 正数用于显式限制进程内尚未发布结果的任务数量。
+     */
+    private int completionCapacity = 0;
+
+    /** 性能实验和队列后端配置。默认保持当前锁式可伸缩队列。 */
+    private PerformanceProperties performance = new PerformanceProperties();
 
     /**
      * 线程资源查找失败时是否必须阻止启动。默认关闭，以便同一构件同时支持 Tomcat 和 TongWeb：
@@ -67,6 +77,22 @@ public class DynamicThreadPoolAutoProperties {
 
     public void setTimeoutSchedulerThreads(int timeoutSchedulerThreads) {
         this.timeoutSchedulerThreads = timeoutSchedulerThreads;
+    }
+
+    public int getCompletionCapacity() {
+        return completionCapacity;
+    }
+
+    public void setCompletionCapacity(int completionCapacity) {
+        this.completionCapacity = completionCapacity;
+    }
+
+    public PerformanceProperties getPerformance() {
+        return performance;
+    }
+
+    public void setPerformance(PerformanceProperties performance) {
+        this.performance = performance == null ? new PerformanceProperties() : performance;
     }
 
     public boolean isRequireManagedThreadFactory() {
@@ -247,6 +273,7 @@ public class DynamicThreadPoolAutoProperties {
         private int coreSize = 2;
         private int maxSize = 4;
         private int queueCapacity = 20;
+        private QueueType queueType = QueueType.RESIZABLE;
         private long keepAliveSeconds = 60L;
         private long defaultTimeoutMillis = 0L;
         private boolean allowCoreThreadTimeout = false;
@@ -274,6 +301,14 @@ public class DynamicThreadPoolAutoProperties {
 
         public void setQueueCapacity(int queueCapacity) {
             this.queueCapacity = queueCapacity;
+        }
+
+        public QueueType getQueueType() {
+            return queueType;
+        }
+
+        public void setQueueType(QueueType queueType) {
+            this.queueType = queueType == null ? QueueType.RESIZABLE : queueType;
         }
 
         public long getKeepAliveSeconds() {
@@ -306,6 +341,20 @@ public class DynamicThreadPoolAutoProperties {
 
         public void setThreadNamePrefix(String threadNamePrefix) {
             this.threadNamePrefix = threadNamePrefix;
+        }
+    }
+
+    /** 仅控制可伸缩队列后端；ARRAY 池不受该选项影响。 */
+    public static class PerformanceProperties {
+        private String resizableQueueImplementation = "LOCKED";
+
+        public String getResizableQueueImplementation() {
+            return resizableQueueImplementation;
+        }
+
+        public void setResizableQueueImplementation(String resizableQueueImplementation) {
+            this.resizableQueueImplementation = resizableQueueImplementation == null
+                    ? "LOCKED" : resizableQueueImplementation;
         }
     }
 }

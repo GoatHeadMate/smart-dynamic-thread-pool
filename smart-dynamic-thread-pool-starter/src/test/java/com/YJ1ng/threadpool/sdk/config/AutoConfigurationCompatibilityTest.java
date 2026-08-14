@@ -50,6 +50,41 @@ class AutoConfigurationCompatibilityTest {
     }
 
     @Test
+    void bindsExplicitCompletionCapacityWithoutChangingPoolQueueCapacity() {
+        contextRunner
+                .withPropertyValues(
+                        "dynamic.thread.pool.enabled=false",
+                        "dynamic.thread.pool.completion-capacity=3",
+                        "dynamic.thread.pool.pools.worker.core-size=1",
+                        "dynamic.thread.pool.pools.worker.max-size=1",
+                        "dynamic.thread.pool.pools.worker.queue-capacity=20")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    DynamicThreadPoolManager manager = context.getBean(DynamicThreadPoolManager.class);
+                    assertThat(manager.getSnapshot("worker").getCompletionCapacity()).isEqualTo(3);
+                    assertThat(manager.getSnapshot("worker").getQueueCapacity()).isEqualTo(20);
+                });
+    }
+
+    @Test
+    void bindsQueueTypeAndResizableQueueImplementation() {
+        contextRunner
+                .withPropertyValues(
+                        "dynamic.thread.pool.enabled=false",
+                        "dynamic.thread.pool.performance.resizable-queue-implementation=PERMIT",
+                        "dynamic.thread.pool.pools.worker.core-size=1",
+                        "dynamic.thread.pool.pools.worker.max-size=1",
+                        "dynamic.thread.pool.pools.worker.queue-capacity=2",
+                        "dynamic.thread.pool.pools.worker.queue-type=ARRAY")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    DynamicThreadPoolManager manager = context.getBean(DynamicThreadPoolManager.class);
+                    assertThat(manager.getSnapshot("worker").getQueueType()).isEqualTo("ARRAY");
+                    assertThat(manager.getSnapshot("worker").isQueueResizable()).isFalse();
+                });
+    }
+
+    @Test
     void keepsGenericLegacyConfigurationPrefixUsable() {
         contextRunner
                 .withPropertyValues(

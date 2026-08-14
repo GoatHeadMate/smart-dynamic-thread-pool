@@ -1,6 +1,7 @@
 package com.YJ1ng.threadpool.sdk.service.impl;
 
 import com.YJ1ng.threadpool.sdk.domain.AdmissionMode;
+import com.YJ1ng.threadpool.sdk.common.queue.CapacityAdjustableQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicLong;
@@ -59,8 +60,8 @@ final class PoolRuntime {
 
     private static int queueCapacity(ThreadPoolExecutor executor) {
         java.util.concurrent.BlockingQueue<Runnable> queue = executor.getQueue();
-        if (queue instanceof com.YJ1ng.threadpool.sdk.common.ResizableCapacityLinkedBlockingQueue) {
-            return ((com.YJ1ng.threadpool.sdk.common.ResizableCapacityLinkedBlockingQueue<?>) queue).getCapacity();
+        if (queue instanceof CapacityAdjustableQueue) {
+            return ((CapacityAdjustableQueue) queue).getCapacity();
         }
         if (queue instanceof java.util.concurrent.SynchronousQueue) {
             return 0;

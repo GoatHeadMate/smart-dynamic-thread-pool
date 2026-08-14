@@ -50,7 +50,9 @@ public final class PoolSampleCollector {
                     snapshot.getCompletedTaskCount(),
                     snapshot.getRecoveryState(),
                     healingSnapshot.getConfigVersion(),
-                    toContractMode(healingSnapshot.getAdmissionMode())));
+                    toContractMode(healingSnapshot.getAdmissionMode()),
+                    snapshot.getQueueType(),
+                    snapshot.isQueueResizable()));
         }
         return List.copyOf(result);
     }

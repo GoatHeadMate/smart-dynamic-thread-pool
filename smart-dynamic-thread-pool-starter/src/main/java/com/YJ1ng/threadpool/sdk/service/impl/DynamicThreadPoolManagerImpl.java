@@ -10,6 +10,7 @@ import com.YJ1ng.threadpool.sdk.domain.PoolHealingSnapshot;
 import com.YJ1ng.threadpool.sdk.domain.RunningTaskSnapshot;
 import com.YJ1ng.threadpool.sdk.domain.ThreadStackSnapshot;
 import com.YJ1ng.threadpool.sdk.domain.PoolDefinition;
+import com.YJ1ng.threadpool.sdk.common.queue.ResizableQueueImplementation;
 
 import com.YJ1ng.threadpool.sdk.domain.CompletionSnapshot;
 import com.YJ1ng.threadpool.sdk.domain.PoolSnapshot;
@@ -28,6 +29,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** {@link DynamicThreadPoolManager} 的实现：持有状态，其余能力委托给协作组件。 */
@@ -37,6 +39,8 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
     final List<PoolDefinition> poolDefinitions;
     final long shutdownAwaitMillis;
     final int timeoutSchedulerThreads;
+    final int requestedCompletionCapacity;
+    final ResizableQueueImplementation resizableQueueImplementation;
     final ThreadFactory threadFactory;
     final ScheduledExecutorService managedRecoveryScheduler;
     final boolean managedRecoverySchedulerOwnedByContainer;
@@ -52,7 +56,7 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
 
     final AtomicReference<ManagerState> state = new AtomicReference<ManagerState>(ManagerState.NEW);
     final Object lifecycleMonitor = new Object();
-    int activeSubmissions;
+    final AtomicInteger activeSubmissions = new AtomicInteger();
     volatile Map<String, PoolRuntime> pools = Collections.emptyMap();
     volatile ScheduledThreadPoolExecutor timeoutScheduler;
     volatile ScheduledExecutorService recoveryScheduler;
@@ -67,7 +71,7 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
                                         int timeoutSchedulerThreads,
                                         ThreadFactory threadFactory) {
         this(poolDefinitions, shutdownAwaitMillis, timeoutSchedulerThreads,
-                threadFactory, null, false);
+                0, threadFactory, null, false, ResizableQueueImplementation.LOCKED);
     }
 
     public DynamicThreadPoolManagerImpl(List<PoolDefinition> poolDefinitions,
@@ -76,11 +80,39 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
                                         ThreadFactory threadFactory,
                                         ScheduledExecutorService recoveryScheduler,
                                         boolean recoverySchedulerManaged) {
+        this(poolDefinitions, shutdownAwaitMillis, timeoutSchedulerThreads,
+                0, threadFactory, recoveryScheduler, recoverySchedulerManaged,
+                ResizableQueueImplementation.LOCKED);
+    }
+
+    public DynamicThreadPoolManagerImpl(List<PoolDefinition> poolDefinitions,
+                                        long shutdownAwaitMillis,
+                                        int timeoutSchedulerThreads,
+                                        int requestedCompletionCapacity,
+                                        ThreadFactory threadFactory,
+                                        ScheduledExecutorService recoveryScheduler,
+                                        boolean recoverySchedulerManaged) {
+        this(poolDefinitions, shutdownAwaitMillis, timeoutSchedulerThreads,
+                requestedCompletionCapacity, threadFactory, recoveryScheduler,
+                recoverySchedulerManaged, ResizableQueueImplementation.LOCKED);
+    }
+
+    public DynamicThreadPoolManagerImpl(List<PoolDefinition> poolDefinitions,
+                                        long shutdownAwaitMillis,
+                                        int timeoutSchedulerThreads,
+                                        int requestedCompletionCapacity,
+                                        ThreadFactory threadFactory,
+                                        ScheduledExecutorService recoveryScheduler,
+                                        boolean recoverySchedulerManaged,
+                                        ResizableQueueImplementation resizableQueueImplementation) {
         this.poolDefinitions = poolDefinitions == null
                 ? Collections.<PoolDefinition>emptyList()
                 : new ArrayList<PoolDefinition>(poolDefinitions);
         this.shutdownAwaitMillis = shutdownAwaitMillis;
         this.timeoutSchedulerThreads = timeoutSchedulerThreads;
+        this.requestedCompletionCapacity = requestedCompletionCapacity;
+        this.resizableQueueImplementation = resizableQueueImplementation == null
+                ? ResizableQueueImplementation.LOCKED : resizableQueueImplementation;
         this.threadFactory = threadFactory;
         this.managedRecoveryScheduler = recoveryScheduler;
         this.managedRecoverySchedulerOwnedByContainer = recoverySchedulerManaged;
@@ -262,19 +294,33 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
     }
 
     private boolean beginSubmission() {
-        synchronized (lifecycleMonitor) {
-            if (state.get() != ManagerState.RUNNING) {
-                return false;
-            }
-            activeSubmissions++;
+        if (state.get() != ManagerState.RUNNING) {
+            return false;
+        }
+        activeSubmissions.incrementAndGet();
+        // 与停机切换做二次确认：若状态已改变，本次提交不得穿过停机屏障。
+        if (state.get() == ManagerState.RUNNING) {
             return true;
         }
+        finishSubmission();
+        return false;
     }
 
     private void endSubmission() {
-        synchronized (lifecycleMonitor) {
-            activeSubmissions--;
-            lifecycleMonitor.notifyAll();
+        finishSubmission();
+    }
+
+    private void finishSubmission() {
+        int remaining = activeSubmissions.decrementAndGet();
+        if (remaining < 0) {
+            activeSubmissions.incrementAndGet();
+            throw new IllegalStateException("active submission counter underflow");
+        }
+        // 运行期不进入生命周期锁；仅停机真正等待最后一个提交者时唤醒。
+        if (remaining == 0 && state.get() != ManagerState.RUNNING) {
+            synchronized (lifecycleMonitor) {
+                lifecycleMonitor.notifyAll();
+            }
         }
     }
 }

@@ -1,5 +1,5 @@
 package com.YJ1ng.threadpool.sdk.service.impl;
-import com.YJ1ng.threadpool.sdk.common.ResizableCapacityLinkedBlockingQueue;
+import com.YJ1ng.threadpool.sdk.common.queue.CapacityAdjustableQueue;
 import com.YJ1ng.threadpool.sdk.common.ManagerUtils;
 import com.YJ1ng.threadpool.sdk.common.ManagerConstants;
 
@@ -121,7 +121,11 @@ final class PoolQuerySupport {
 
         ThreadPoolExecutor executor = runtime.executor;
         BlockingQueue<Runnable> queue = executor.getQueue();
-        if (queueCapacity > 0 && !(queue instanceof ResizableCapacityLinkedBlockingQueue)) {
+        int currentQueueCapacity = WorkQueueFactory.capacity(queue);
+        CapacityAdjustableQueue adjustableQueue = queue instanceof CapacityAdjustableQueue
+                ? (CapacityAdjustableQueue) queue : null;
+        if (queueCapacity > 0 && adjustableQueue == null
+                && queueCapacity != currentQueueCapacity) {
             throw new IllegalArgumentException("queue capacity cannot be changed for queue type: "
                     + queue.getClass().getSimpleName());
         }
@@ -148,8 +152,8 @@ final class PoolQuerySupport {
                 executor.setMaximumPoolSize(maxSize);
             }
 
-            if (queueCapacity > 0) {
-                ((ResizableCapacityLinkedBlockingQueue<Runnable>) queue).setCapacity(queueCapacity);
+            if (queueCapacity > 0 && adjustableQueue != null) {
+                adjustableQueue.setCapacity(queueCapacity);
             }
             if (timeoutMillis != null) {
                 runtime.defaultTimeoutMillis = timeoutMillis;
@@ -192,9 +196,8 @@ final class PoolQuerySupport {
             }
             BlockingQueue<Runnable> queue = executor.getQueue();
             if (runtime.baselineQueueCapacity > 0
-                    && queue instanceof ResizableCapacityLinkedBlockingQueue) {
-                ((ResizableCapacityLinkedBlockingQueue<Runnable>) queue)
-                        .setCapacity(runtime.baselineQueueCapacity);
+                    && queue instanceof CapacityAdjustableQueue) {
+                ((CapacityAdjustableQueue) queue).setCapacity(runtime.baselineQueueCapacity);
             }
             runtime.defaultTimeoutMillis = runtime.baselineDefaultTimeoutMillis;
             runtime.temporaryResizeExpiresAtMillis = 0L;

@@ -13,6 +13,7 @@ public class ThreadPoolConfigEntity {
     private int activeCount;
     private int poolSize;
     private String queueType;
+    private boolean queueResizable;
     private int queueSize;
     private int remainingCapacity;
 
@@ -88,6 +89,14 @@ public class ThreadPoolConfigEntity {
         this.queueType = queueType;
     }
 
+    public boolean isQueueResizable() {
+        return queueResizable;
+    }
+
+    public void setQueueResizable(boolean queueResizable) {
+        this.queueResizable = queueResizable;
+    }
+
     public int getQueueSize() {
         return queueSize;
     }
@@ -115,6 +124,7 @@ public class ThreadPoolConfigEntity {
                 ", activeCount=" + activeCount +
                 ", poolSize=" + poolSize +
                 ", queueType='" + queueType + '\'' +
+                ", queueResizable=" + queueResizable +
                 ", queueSize=" + queueSize +
                 ", remainingCapacity=" + remainingCapacity +
                 '}';

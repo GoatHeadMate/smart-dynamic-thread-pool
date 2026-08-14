@@ -1,8 +1,9 @@
 package com.YJ1ng.threadpool.sdk.service.impl;
-import com.YJ1ng.threadpool.sdk.common.ResizableCapacityLinkedBlockingQueue;
 import com.YJ1ng.threadpool.sdk.common.NamedThreadFactory;
 import com.YJ1ng.threadpool.sdk.common.ManagerUtils;
 import com.YJ1ng.threadpool.sdk.common.ManagerConstants;
+import com.YJ1ng.threadpool.sdk.common.queue.CapacityAdjustableQueue;
+import com.YJ1ng.threadpool.sdk.common.queue.ResizableQueueImplementation;
 import com.YJ1ng.threadpool.sdk.domain.PoolDefinition;
 
 import com.YJ1ng.threadpool.sdk.domain.PoolSnapshot;
@@ -35,13 +36,24 @@ final class PoolFactory {
 
     static void validate(List<PoolDefinition> definitions,
                          int timeoutSchedulerThreads,
-                         long shutdownAwaitMillis) {
+                         long shutdownAwaitMillis,
+                         int requestedCompletionCapacity) {
         if (timeoutSchedulerThreads <= 0 || timeoutSchedulerThreads > ManagerConstants.MAX_TIMEOUT_SCHEDULER_THREADS) {
             throw new IllegalArgumentException("timeoutSchedulerThreads must be in [1, "
                     + ManagerConstants.MAX_TIMEOUT_SCHEDULER_THREADS + "]");
         }
         if (shutdownAwaitMillis < 0L) {
             throw new IllegalArgumentException("shutdownAwaitMillis must be greater than or equal to zero");
+        }
+        if (requestedCompletionCapacity < 0
+                || requestedCompletionCapacity > ManagerConstants.MAX_COMPLETION_CAPACITY) {
+            throw new IllegalArgumentException("completionCapacity must be 0 or in [1, "
+                    + ManagerConstants.MAX_COMPLETION_CAPACITY + "]");
+        }
+        if (requestedCompletionCapacity > 0
+                && requestedCompletionCapacity < definitions.size()) {
+            throw new IllegalArgumentException("completionCapacity must not be smaller than pool count: "
+                    + requestedCompletionCapacity + " < " + definitions.size());
         }
         if (definitions.isEmpty()) {
             LOGGER.warn("no dynamic thread pools configured; manager will run with zero pools");
@@ -88,10 +100,14 @@ final class PoolFactory {
         }
     }
 
-    static int computeCompletionCapacity(List<PoolDefinition> definitions) {
+    static int computeCompletionCapacity(List<PoolDefinition> definitions,
+                                         int requestedCompletionCapacity) {
         long capacity = 0L;
         for (PoolDefinition def : definitions) {
             capacity += (long) def.maxSize + Math.max(0, def.queueCapacity);
+        }
+        if (requestedCompletionCapacity > 0) {
+            capacity = requestedCompletionCapacity;
         }
         capacity = Math.max(ManagerConstants.COMPLETION_CORE_THREADS, capacity);
         return (int) Math.min(ManagerConstants.MAX_COMPLETION_CAPACITY, capacity);
@@ -189,19 +205,30 @@ final class PoolFactory {
     static Map<String, PoolRuntime> createPools(List<PoolDefinition> definitions,
                                                 Map<String, Integer> quotas,
                                                 ThreadFactory threadFactory) {
+        return createPools(definitions, quotas, threadFactory, ResizableQueueImplementation.LOCKED);
+    }
+
+    static Map<String, PoolRuntime> createPools(List<PoolDefinition> definitions,
+                                                Map<String, Integer> quotas,
+                                                ThreadFactory threadFactory,
+                                                ResizableQueueImplementation implementation) {
         Map<String, PoolRuntime> built = new LinkedHashMap<String, PoolRuntime>();
         for (PoolDefinition def : definitions) {
             String name = ManagerUtils.normalizePoolName(def.name);
             Integer quota = quotas.get(name);
-            built.put(name, createPool(def, quota == null ? 1 : quota, threadFactory));
+            built.put(name, createPool(def, quota == null ? 1 : quota, threadFactory, implementation));
         }
         return built;
     }
 
     static PoolRuntime createPool(PoolDefinition def, int completionCapacity, ThreadFactory threadFactory) {
-        BlockingQueue<Runnable> queue = def.queueCapacity <= 0
-                ? new SynchronousQueue<Runnable>()
-                : new ResizableCapacityLinkedBlockingQueue<Runnable>(def.queueCapacity);
+        return createPool(def, completionCapacity, threadFactory, ResizableQueueImplementation.LOCKED);
+    }
+
+    static PoolRuntime createPool(PoolDefinition def, int completionCapacity,
+                                  ThreadFactory threadFactory,
+                                  ResizableQueueImplementation implementation) {
+        BlockingQueue<Runnable> queue = WorkQueueFactory.create(def, implementation);
         String prefix = ManagerUtils.trimToDefault(def.threadNamePrefix, "smart-" + def.name + "-");
         ThreadPoolExecutor executor = new ThreadPoolExecutor(
                 def.coreSize,
@@ -223,19 +250,13 @@ final class PoolFactory {
         ThreadPoolExecutor executor = runtime.executor;
         BlockingQueue<Runnable> queue = executor.getQueue();
         int queueCapacity;
-        if (queue instanceof ResizableCapacityLinkedBlockingQueue) {
-            queueCapacity = ((ResizableCapacityLinkedBlockingQueue<Runnable>) queue).getCapacity();
-        } else if (queue instanceof SynchronousQueue) {
-            queueCapacity = 0;
-        } else {
-            queueCapacity = queue.size() + queue.remainingCapacity();
-        }
+        queueCapacity = WorkQueueFactory.capacity(queue);
         return new PoolSnapshot(runtime.poolName,
                 executor.getCorePoolSize(),
                 executor.getMaximumPoolSize(),
                 executor.getPoolSize(),
                 executor.getActiveCount(),
-                queue.getClass().getSimpleName(),
+                WorkQueueFactory.typeName(queue),
                 queue.size(),
                 queueCapacity,
                 queue.remainingCapacity(),

@@ -29,6 +29,9 @@ public class ThreadPoolConfigEntity {
     /** 队列类型 */
     private String queueType;
 
+    /** 是否允许在线调整队列容量 */
+    private boolean queueResizable;
+
     /** 当前队列任务数 */
     private int queueSize;
 
@@ -107,6 +110,14 @@ public class ThreadPoolConfigEntity {
         this.queueType = queueType;
     }
 
+    public boolean isQueueResizable() {
+        return queueResizable;
+    }
+
+    public void setQueueResizable(boolean queueResizable) {
+        this.queueResizable = queueResizable;
+    }
+
     public int getQueueSize() {
         return queueSize;
     }
@@ -134,6 +145,7 @@ public class ThreadPoolConfigEntity {
                 ", activeCount=" + activeCount +
                 ", poolSize=" + poolSize +
                 ", queueType='" + queueType + '\'' +
+                ", queueResizable=" + queueResizable +
                 ", queueSize=" + queueSize +
                 ", remainingCapacity=" + remainingCapacity +
                 '}';

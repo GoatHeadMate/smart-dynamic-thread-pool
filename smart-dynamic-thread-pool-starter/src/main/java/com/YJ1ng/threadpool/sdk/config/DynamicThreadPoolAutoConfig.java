@@ -3,6 +3,7 @@ package com.YJ1ng.threadpool.sdk.config;
 import com.YJ1ng.threadpool.sdk.service.DynamicThreadPoolManager;
 import com.YJ1ng.threadpool.sdk.service.impl.DynamicThreadPoolManagerImpl;
 import com.YJ1ng.threadpool.sdk.domain.PoolDefinition;
+import com.YJ1ng.threadpool.sdk.common.queue.ResizableQueueImplementation;
 import com.YJ1ng.threadpool.sdk.service.impl.DynamicThreadPoolService;
 import com.YJ1ng.threadpool.sdk.service.IDynamicThreadPoolService;
 import com.YJ1ng.threadpool.sdk.register.IRegistry;
@@ -60,6 +61,10 @@ public class DynamicThreadPoolAutoConfig {
                 || environment.containsProperty("dynamic.thread.pool.enabled")
                 || environment.containsProperty("dynamic.thread.pool.shutdown-await-millis")
                 || environment.containsProperty("dynamic.thread.pool.timeout-scheduler-threads")
+                || environment.containsProperty("dynamic.thread.pool.completion-capacity")
+                || environment.containsProperty("dynamic.thread.pool.performance")
+                || environment.containsProperty(
+                "dynamic.thread.pool.performance.resizable-queue-implementation")
                 || environment.containsProperty("dynamic.thread.pool.require-managed-thread-factory")
                 || environment.containsProperty("dynamic.thread.pool.require-managed-scheduled-executor")
                 || environment.containsProperty("dynamic.thread.pool.managed-thread-factory-jndi")
@@ -135,6 +140,7 @@ public class DynamicThreadPoolAutoConfig {
                     config.getCoreSize(),
                     config.getMaxSize(),
                     config.getQueueCapacity(),
+                    config.getQueueType(),
                     config.getKeepAliveSeconds(),
                     config.getDefaultTimeoutMillis(),
                     config.isAllowCoreThreadTimeout(),
@@ -145,9 +151,12 @@ public class DynamicThreadPoolAutoConfig {
                 definitions,
                 effectiveProperties.getShutdownAwaitMillis(),
                 effectiveProperties.getTimeoutSchedulerThreads(),
+                effectiveProperties.getCompletionCapacity(),
                 managedThreadFactory,
                 recoveryScheduler,
-                recoverySchedulerManaged);
+                recoverySchedulerManaged,
+                ResizableQueueImplementation.parse(effectiveProperties.getPerformance()
+                        .getResizableQueueImplementation()));
         manager.configureThreadContextCleaners(cleaners.orderedStream().toList());
         LOGGER.info("dynamic thread pool manager prepared: pools={}, managedThreadFactory={}",
                 definitions.size(), managedThreadFactory != null);
@@ -160,6 +169,8 @@ public class DynamicThreadPoolAutoConfig {
         result.setEnabled(false);
         result.setShutdownAwaitMillis(legacy.getShutdownAwaitMillis());
         result.setTimeoutSchedulerThreads(legacy.getTimeoutSchedulerThreads());
+        result.setCompletionCapacity(legacy.getCompletionCapacity());
+        result.setPerformance(legacy.getPerformance());
         result.setRequireManagedThreadFactory(legacy.isRequireManagedThreadFactory());
         result.setRequireManagedScheduledExecutor(legacy.isRequireManagedScheduledExecutor());
         result.setManagedThreadFactoryJndi(legacy.getManagedThreadFactoryJndi());

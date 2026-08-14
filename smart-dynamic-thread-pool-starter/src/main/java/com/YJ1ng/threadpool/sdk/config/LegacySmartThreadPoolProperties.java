@@ -11,6 +11,9 @@ public class LegacySmartThreadPoolProperties {
 
     private long shutdownAwaitMillis = 60000L;
     private int timeoutSchedulerThreads = 1;
+    private int completionCapacity = 0;
+    private DynamicThreadPoolAutoProperties.PerformanceProperties performance =
+            new DynamicThreadPoolAutoProperties.PerformanceProperties();
     /**
      * The generic component must also start in an ordinary Tomcat JVM. A
      * container-managed factory can still be required explicitly when the
@@ -35,6 +38,7 @@ public class LegacySmartThreadPoolProperties {
             copy.setCoreSize(sourceConfig.getCoreSize());
             copy.setMaxSize(sourceConfig.getMaxSize());
             copy.setQueueCapacity(sourceConfig.getQueueCapacity());
+            copy.setQueueType(sourceConfig.getQueueType());
             copy.setKeepAliveSeconds(sourceConfig.getKeepAliveSeconds());
             copy.setDefaultTimeoutMillis(sourceConfig.getDefaultTimeoutMillis());
             copy.setAllowCoreThreadTimeout(sourceConfig.isAllowCoreThreadTimeout());
@@ -48,6 +52,13 @@ public class LegacySmartThreadPoolProperties {
     public void setShutdownAwaitMillis(long value) { shutdownAwaitMillis = value; }
     public int getTimeoutSchedulerThreads() { return timeoutSchedulerThreads; }
     public void setTimeoutSchedulerThreads(int value) { timeoutSchedulerThreads = value; }
+    public int getCompletionCapacity() { return completionCapacity; }
+    public void setCompletionCapacity(int value) { completionCapacity = value; }
+    public DynamicThreadPoolAutoProperties.PerformanceProperties getPerformance() { return performance; }
+    public void setPerformance(DynamicThreadPoolAutoProperties.PerformanceProperties value) {
+        performance = value == null
+                ? new DynamicThreadPoolAutoProperties.PerformanceProperties() : value;
+    }
     public boolean isRequireManagedThreadFactory() { return requireManagedThreadFactory; }
     public void setRequireManagedThreadFactory(boolean value) { requireManagedThreadFactory = value; }
     public boolean isRequireManagedScheduledExecutor() { return requireManagedScheduledExecutor; }

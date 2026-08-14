@@ -181,7 +181,8 @@ final class RecoveryPolicyEngine {
             int core = parseInt(parameters.get("coreSize"), -1);
             int max = parseInt(parameters.get("maxSize"), -1);
             long ttl = parseLong(parameters.get("ttlMillis"), -1L);
-            if (sample == null || core <= 0 || max < core || ttl <= 0L || ttl > 3_600_000L
+            if (sample == null || !sample.queueResizable()
+                    || core <= 0 || max < core || ttl <= 0L || ttl > 3_600_000L
                     || core > 64 || max > 256
                     || core > Math.max(sample.coreSize() * 2, sample.coreSize() + 1)) {
                 return false;

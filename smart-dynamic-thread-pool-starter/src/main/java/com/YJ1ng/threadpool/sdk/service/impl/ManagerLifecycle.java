@@ -53,8 +53,10 @@ final class ManagerLifecycle {
                 manager.core.completionRecovery = null;
                 manager.state.set(ManagerState.NEW);
             }
-            PoolFactory.validate(manager.poolDefinitions, manager.timeoutSchedulerThreads, manager.shutdownAwaitMillis);
-            int completionCapacity = PoolFactory.computeCompletionCapacity(manager.poolDefinitions);
+            PoolFactory.validate(manager.poolDefinitions, manager.timeoutSchedulerThreads,
+                    manager.shutdownAwaitMillis, manager.requestedCompletionCapacity);
+            int completionCapacity = PoolFactory.computeCompletionCapacity(
+                    manager.poolDefinitions, manager.requestedCompletionCapacity);
             Map<String, Integer> quotas = PoolFactory.computeQuotas(manager.poolDefinitions, completionCapacity);
 
             ScheduledThreadPoolExecutor timeout = null;
@@ -69,7 +71,8 @@ final class ManagerLifecycle {
                 completion = PoolFactory.createCompletionExecutor(
                         completionCapacity, manager.threadFactory);
                 built.putAll(PoolFactory.createPools(
-                        manager.poolDefinitions, quotas, manager.threadFactory));
+                        manager.poolDefinitions, quotas, manager.threadFactory,
+                        manager.resizableQueueImplementation));
                 if (recovery == null) {
                     recovery = PoolFactory.createRecoveryScheduler(manager.threadFactory);
                     recoveryOwned = true;
@@ -291,11 +294,11 @@ final class ManagerLifecycle {
 
     private void awaitActiveSubmissions(long deadlineNanos) {
         synchronized (manager.lifecycleMonitor) {
-            while (manager.activeSubmissions > 0) {
+            while (manager.activeSubmissions.get() > 0) {
                 long remaining = deadlineNanos - System.nanoTime();
                 if (remaining <= 0L) {
                     LOGGER.warn("smart thread pool shutdown deadline reached with active submissions={}",
-                            manager.activeSubmissions);
+                            manager.activeSubmissions.get());
                     return;
                 }
                 try {

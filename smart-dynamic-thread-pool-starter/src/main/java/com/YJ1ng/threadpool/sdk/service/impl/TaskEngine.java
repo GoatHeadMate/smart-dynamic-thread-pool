@@ -73,7 +73,10 @@ final class TaskEngine {
         }
 
         try {
-            ManagerUtils.applyMdc(callerMdc);
+            // worker-before-task 已清空 MDC；无调用方上下文时避免重复 clear。
+            if (callerMdc != null && !callerMdc.isEmpty()) {
+                ManagerUtils.applyMdc(callerMdc);
+            }
             MDC.put("smartPool", handle.poolName);
             MDC.put("smartTask", handle.taskName);
             if (handle.businessTaskKey != null) {

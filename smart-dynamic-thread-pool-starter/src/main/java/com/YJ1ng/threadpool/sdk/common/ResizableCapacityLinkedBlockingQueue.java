@@ -1,5 +1,7 @@
 package com.YJ1ng.threadpool.sdk.common;
 
+import com.YJ1ng.threadpool.sdk.common.queue.CapacityAdjustableQueue;
+
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
@@ -12,7 +14,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * 一个 volatile 字段，从而支持动态线程池在运行期调整队列容量。底层使用链表实现，容量调整不会预分配大数组，
  * 缩容时只影响后续入队（已排队任务不受影响）。</p>
  */
-public final class ResizableCapacityLinkedBlockingQueue<E> extends LinkedBlockingQueue<E> {
+public final class ResizableCapacityLinkedBlockingQueue<E> extends LinkedBlockingQueue<E>
+        implements CapacityAdjustableQueue {
 
     private static final long serialVersionUID = 1L;
 
@@ -85,6 +88,7 @@ public final class ResizableCapacityLinkedBlockingQueue<E> extends LinkedBlockin
      * @param newCapacity 新容量，必须大于 0
      * @return true 表示调整成功
      */
+    @Override
     public boolean setCapacity(int newCapacity) {
         if (newCapacity <= 0) {
             throw new IllegalArgumentException("queue capacity must be greater than zero: " + newCapacity);
