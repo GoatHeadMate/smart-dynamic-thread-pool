@@ -1,9 +1,9 @@
 package com.YJ1ng.threadpool.sdk.service.impl;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -15,18 +15,35 @@ import java.util.function.Supplier;
  */
 public final class TaskResultFuture<T> extends CompletableFuture<T> {
 
-    private final AtomicReference<CancellationController> controller;
-    private final AtomicBoolean directCancellationClaimed = new AtomicBoolean(false);
-    private final AtomicReference<ResultPublicationState> publicationState =
-            new AtomicReference<ResultPublicationState>(ResultPublicationState.PENDING);
+    private static final VarHandle CONTROLLER;
+    private static final VarHandle DIRECT_CANCELLATION_CLAIMED;
+    private static final VarHandle PUBLICATION_STATE;
+
+    static {
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.lookup();
+            CONTROLLER = lookup.findVarHandle(
+                    TaskResultFuture.class, "controller", CancellationController.class);
+            DIRECT_CANCELLATION_CLAIMED = lookup.findVarHandle(
+                    TaskResultFuture.class, "directCancellationClaimed", boolean.class);
+            PUBLICATION_STATE = lookup.findVarHandle(
+                    TaskResultFuture.class, "publicationState", ResultPublicationState.class);
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    private volatile CancellationController controller;
+    private volatile boolean directCancellationClaimed;
+    private volatile ResultPublicationState publicationState = ResultPublicationState.PENDING;
 
     TaskResultFuture(CancellationController controller) {
-        this.controller = new AtomicReference<CancellationController>(controller);
+        this.controller = controller;
     }
 
     @Override
     public boolean cancel(boolean mayInterruptIfRunning) {
-        CancellationController current = controller.get();
+        CancellationController current = controller;
         if (current != null) {
             return current.cancel(mayInterruptIfRunning, false);
         }
@@ -38,7 +55,7 @@ public final class TaskResultFuture<T> extends CompletableFuture<T> {
 
     /** 由管理器使用完成线程发布取消，避免调用线程执行已注册的同步回调。 */
     boolean cancelIsolated(boolean mayInterruptIfRunning) {
-        CancellationController current = controller.get();
+        CancellationController current = controller;
         if (current != null) {
             return current.cancel(mayInterruptIfRunning, true);
         }
@@ -112,12 +129,12 @@ public final class TaskResultFuture<T> extends CompletableFuture<T> {
      * 同步回调全部返回后切断控制器引用并归还许可。
      */
     boolean cancelDirect(boolean mayInterruptIfRunning) {
-        boolean claimed = directCancellationClaimed.compareAndSet(false, true);
+        boolean claimed = DIRECT_CANCELLATION_CLAIMED.compareAndSet(this, false, true);
         if (!claimed) {
             return isCancelled();
         }
-        CancellationController current = controller.getAndSet(null);
-        publicationState.compareAndSet(ResultPublicationState.PENDING,
+        CancellationController current = (CancellationController) CONTROLLER.getAndSet(this, null);
+        PUBLICATION_STATE.compareAndSet(this, ResultPublicationState.PENDING,
                 ResultPublicationState.PUBLISHING);
         boolean result = super.cancel(mayInterruptIfRunning);
         if (current != null) {
@@ -128,7 +145,7 @@ public final class TaskResultFuture<T> extends CompletableFuture<T> {
 
     /** 原子标记结果发布已被放弃，避免停机时把用户回调执行在关闭线程。 */
     boolean tryMarkAbandoned() {
-        if (!publicationState.compareAndSet(ResultPublicationState.PENDING,
+        if (!PUBLICATION_STATE.compareAndSet(this, ResultPublicationState.PENDING,
                 ResultPublicationState.ABANDONED)) {
             return false;
         }
@@ -137,19 +154,19 @@ public final class TaskResultFuture<T> extends CompletableFuture<T> {
     }
 
     public boolean isAbandoned() {
-        return publicationState.get() == ResultPublicationState.ABANDONED;
+        return publicationState == ResultPublicationState.ABANDONED;
     }
 
     private boolean beginDirectPublication() {
         while (true) {
-            ResultPublicationState current = publicationState.get();
+            ResultPublicationState current = publicationState;
             if (current == ResultPublicationState.PUBLISHING) {
                 return true;
             }
             if (current == ResultPublicationState.ABANDONED) {
                 return false;
             }
-            if (publicationState.compareAndSet(ResultPublicationState.PENDING,
+            if (PUBLICATION_STATE.compareAndSet(this, ResultPublicationState.PENDING,
                     ResultPublicationState.PUBLISHING)) {
                 return true;
             }
@@ -163,6 +180,6 @@ public final class TaskResultFuture<T> extends CompletableFuture<T> {
     }
 
     private void detachController() {
-        controller.set(null);
+        controller = null;
     }
 }

@@ -28,7 +28,9 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -137,6 +139,51 @@ class DynamicThreadPoolManagerCompatibilityTest {
                 .build(), () -> "restarted");
         assertEquals("restarted", second.getFuture().get(2, TimeUnit.SECONDS));
         manager.stop();
+    }
+
+    @Test
+    void propagatesErrorBeyondFutureTaskAndReplacesWorkerThread() throws Exception {
+        CountDownLatch uncaughtError = new CountDownLatch(1);
+        AtomicReference<Throwable> uncaughtFailure = new AtomicReference<Throwable>();
+        ThreadFactory threadFactory = runnable -> {
+            Thread thread = new Thread(runnable);
+            thread.setUncaughtExceptionHandler((failedThread, failure) -> {
+                uncaughtFailure.set(failure);
+                uncaughtError.countDown();
+            });
+            return thread;
+        };
+        DynamicThreadPoolManagerImpl manager = new DynamicThreadPoolManagerImpl(
+                Collections.singletonList(new PoolDefinition(
+                        "worker", 1, 1, 2, 1, 0, false, "error-worker-")),
+                3000L,
+                1,
+                threadFactory);
+        AtomicReference<String> failedWorkerName = new AtomicReference<String>();
+        WorkerPoisonError poison = new WorkerPoisonError("retire worker");
+        try {
+            manager.start();
+            Submission<Void> failed = manager.submit("worker", TaskOptions.builder()
+                    .taskKey("fatal-error")
+                    .build(), () -> {
+                failedWorkerName.set(Thread.currentThread().getName());
+                throw poison;
+            });
+
+            ExecutionException publishedFailure = assertThrows(ExecutionException.class,
+                    () -> failed.getFuture().get(2, TimeUnit.SECONDS));
+            assertSame(poison, publishedFailure.getCause());
+            assertTrue(uncaughtError.await(2, TimeUnit.SECONDS));
+            assertSame(poison, uncaughtFailure.get());
+
+            Submission<String> replacement = manager.submit("worker", TaskOptions.builder()
+                    .taskKey("replacement-worker")
+                    .build(), () -> Thread.currentThread().getName());
+            assertNotEquals(failedWorkerName.get(),
+                    replacement.getFuture().get(2, TimeUnit.SECONDS));
+        } finally {
+            manager.stop();
+        }
     }
 
     @Test
@@ -457,6 +504,12 @@ class DynamicThreadPoolManagerCompatibilityTest {
                 throw new RejectedExecutionException("interrupted while blocking execute", e);
             }
             super.execute(command);
+        }
+    }
+
+    private static final class WorkerPoisonError extends Error {
+        private WorkerPoisonError(String message) {
+            super(message);
         }
     }
 }

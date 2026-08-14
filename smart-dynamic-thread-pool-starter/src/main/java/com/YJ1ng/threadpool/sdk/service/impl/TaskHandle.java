@@ -3,18 +3,40 @@ import com.YJ1ng.threadpool.sdk.service.enums.TaskOutcome;
 import com.YJ1ng.threadpool.sdk.service.enums.TaskState;
 import com.YJ1ng.threadpool.sdk.domain.TaskRecoveryHints;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 单个任务的内部句柄，同时关联工作任务、超时 Future 和对外结果 Future。
  * 原子状态保证「开始执行」和「排队取消」只有一方成功；cleanupDone 保证资源只释放一次。
  */
-final class TaskHandle<T> {
+final class TaskHandle<T> implements CancellationController {
 
+    private static final VarHandle TIMEOUT_FUTURE;
+    private static final VarHandle STATE;
+    private static final VarHandle OUTCOME;
+    private static final VarHandle CLEANUP_DONE;
+    private static final VarHandle COMPLETION_PERMIT;
+
+    static {
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.lookup();
+            TIMEOUT_FUTURE = lookup.findVarHandle(
+                    TaskHandle.class, "timeoutFuture", ScheduledFuture.class);
+            STATE = lookup.findVarHandle(TaskHandle.class, "state", TaskState.class);
+            OUTCOME = lookup.findVarHandle(TaskHandle.class, "outcome", TaskOutcome.class);
+            CLEANUP_DONE = lookup.findVarHandle(TaskHandle.class, "cleanupDone", boolean.class);
+            COMPLETION_PERMIT = lookup.findVarHandle(
+                    TaskHandle.class, "completionPermit", Semaphore.class);
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    private final TaskEngine taskEngine;
     final PoolRuntime runtime;
     final String poolName;
     final String taskName;
@@ -29,25 +51,24 @@ final class TaskHandle<T> {
 
     private volatile TaskResultFuture<T> resultFuture;
 
-    private final AtomicReference<Future<?>> workerTask = new AtomicReference<Future<?>>();
-    private final AtomicReference<ScheduledFuture<?>> timeoutFuture =
-            new AtomicReference<ScheduledFuture<?>>();
-    private final AtomicReference<TaskState> state =
-            new AtomicReference<TaskState>(TaskState.QUEUED);
-    private final AtomicReference<TaskOutcome> outcome =
-            new AtomicReference<TaskOutcome>(TaskOutcome.PENDING);
-    private final AtomicBoolean cleanupDone = new AtomicBoolean(false);
+    private volatile Future<?> workerTask;
+    private volatile ScheduledFuture<?> timeoutFuture;
+    private volatile TaskState state = TaskState.QUEUED;
+    private volatile TaskOutcome outcome = TaskOutcome.PENDING;
+    private volatile boolean cleanupDone;
     /** 直接保存本任务取得的许可对象，只归还给原线程池。 */
-    private final AtomicReference<Semaphore> completionPermit = new AtomicReference<Semaphore>();
+    private volatile Semaphore completionPermit;
     /** 正在执行本任务的业务工作线程，用于中断。 */
     private volatile Thread workerThread;
 
-    TaskHandle(PoolRuntime runtime,
+    TaskHandle(TaskEngine taskEngine,
+               PoolRuntime runtime,
                String poolName,
                String taskName,
                String businessTaskKey,
                TaskIdentity internalTaskKey,
                TaskRecoveryHints recoveryHints) {
+        this.taskEngine = taskEngine;
         this.runtime = runtime;
         this.poolName = poolName;
         this.taskName = taskName;
@@ -68,7 +89,7 @@ final class TaskHandle<T> {
     }
 
     boolean tryStart() {
-        boolean started = state.compareAndSet(TaskState.QUEUED, TaskState.RUNNING);
+        boolean started = STATE.compareAndSet(this, TaskState.QUEUED, TaskState.RUNNING);
         if (started) {
             startedNanos = System.nanoTime();
             lastStateChangeNanos = startedNanos;
@@ -77,7 +98,7 @@ final class TaskHandle<T> {
     }
 
     boolean tryCancelQueued() {
-        boolean cancelled = state.compareAndSet(TaskState.QUEUED, TaskState.CANCELLED);
+        boolean cancelled = STATE.compareAndSet(this, TaskState.QUEUED, TaskState.CANCELLED);
         if (cancelled) {
             finishedNanos = System.nanoTime();
             lastStateChangeNanos = finishedNanos;
@@ -86,41 +107,41 @@ final class TaskHandle<T> {
     }
 
     void markFinished() {
-        state.set(TaskState.FINISHED);
+        state = TaskState.FINISHED;
         finishedNanos = System.nanoTime();
         lastStateChangeNanos = finishedNanos;
     }
 
     boolean isFinished() {
-        return state.get() == TaskState.FINISHED;
+        return state == TaskState.FINISHED;
     }
 
     TaskState getState() {
-        return state.get();
+        return state;
     }
 
     boolean claimOutcome(TaskOutcome target) {
-        return outcome.compareAndSet(TaskOutcome.PENDING, target);
+        return OUTCOME.compareAndSet(this, TaskOutcome.PENDING, target);
     }
 
     TaskOutcome getOutcome() {
-        return outcome.get();
+        return outcome;
     }
 
     boolean markCleanupDone() {
-        return cleanupDone.compareAndSet(false, true);
+        return CLEANUP_DONE.compareAndSet(this, false, true);
     }
 
     boolean isCleanupDone() {
-        return cleanupDone.get();
+        return cleanupDone;
     }
 
     void setWorkerTask(Future<?> task) {
-        workerTask.set(task);
+        workerTask = task;
     }
 
     Future<?> getWorkerTask() {
-        return workerTask.get();
+        return workerTask;
     }
 
     void setWorkerThread(Thread thread) {
@@ -153,28 +174,38 @@ final class TaskHandle<T> {
     long getLastStateChangeNanos() { return lastStateChangeNanos; }
 
     void setTimeoutFuture(ScheduledFuture<?> future) {
-        timeoutFuture.set(future);
+        timeoutFuture = future;
         // 解决「业务先完成、超时 Future 后赋值」的竞态，避免遗留无用定时任务。
-        if (cleanupDone.get() || outcome.get() != TaskOutcome.PENDING) {
+        if (cleanupDone || outcome != TaskOutcome.PENDING) {
             future.cancel(false);
         }
     }
 
     void cancelTimeout() {
-        ScheduledFuture<?> future = timeoutFuture.getAndSet(null);
+        ScheduledFuture<?> future = (ScheduledFuture<?>) TIMEOUT_FUTURE.getAndSet(this, null);
         if (future != null) {
             future.cancel(false);
         }
     }
 
     void setCompletionPermit(Semaphore permit) {
-        completionPermit.set(permit);
+        completionPermit = permit;
     }
 
     void releaseCompletionPermit() {
-        Semaphore permit = completionPermit.getAndSet(null);
+        Semaphore permit = (Semaphore) COMPLETION_PERMIT.getAndSet(this, null);
         if (permit != null) {
             permit.release();
         }
+    }
+
+    @Override
+    public boolean cancel(boolean mayInterruptIfRunning, boolean isolate) {
+        return taskEngine.cancelResultFuture(this, mayInterruptIfRunning, isolate);
+    }
+
+    @Override
+    public void finishCancellationPublication() {
+        releaseCompletionPermit();
     }
 }

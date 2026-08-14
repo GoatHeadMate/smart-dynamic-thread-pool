@@ -20,7 +20,6 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 /** 任务提交编排：防重、结果发布许可预留、超时注册与入池。 */
 final class TaskSubmitter {
@@ -66,11 +65,8 @@ final class TaskSubmitter {
                                                String businessKey,
                                                TaskOptions options,
                                                final Callable<T> task) {
-        if (manager.state.get() != ManagerState.RUNNING) {
-            return Submission.rejected(SubmitStatus.SHUTDOWN,
-                    poolName == null ? null : poolName.trim(), businessKey,
-                    "thread pool manager is not accepting tasks");
-        }
+        // 只有 DynamicThreadPoolManagerImpl 在登记 activeSubmissions 后调用本方法；
+        // 停机会先封闭入口并等待登记排空，因此这里无需重复读取管理器状态。
         String normalizedPoolName = ManagerUtils.normalizePoolName(poolName);
         TaskPriority priority = options.getPriority() == null ? TaskPriority.NORMAL : options.getPriority();
 
@@ -108,26 +104,17 @@ final class TaskSubmitter {
         long timeoutMillis = ManagerUtils.resolveTimeout(options, runtime.defaultTimeoutMillis);
         final Map<String, String> callerMdc = ManagerUtils.copyMdc();
 
-        final TaskHandle<T> handle = new TaskHandle<T>(runtime, normalizedPoolName,
+        final TaskHandle<T> handle = new TaskHandle<T>(manager.taskEngine, runtime, normalizedPoolName,
                 taskName, businessKey, internalKey, recoveryHints(options, priority));
-        TaskResultFuture<T> future = new TaskResultFuture<T>(new CancellationController() {
-            @Override
-            public boolean cancel(boolean mayInterruptIfRunning, boolean isolate) {
-                return manager.taskEngine.cancelResultFuture(handle, mayInterruptIfRunning, isolate);
-            }
-
-            @Override
-            public void finishCancellationPublication() {
-                handle.releaseCompletionPermit();
-            }
-        });
+        TaskResultFuture<T> future = new TaskResultFuture<T>(handle);
         handle.setResultFuture(future);
         handle.setCompletionPermit(runtime.completionPermits);
 
-        FutureTask<Void> workerTask = new ErrorPropagatingFutureTask(new Runnable() {
+        FutureTask<Void> workerTask = new ErrorPropagatingFutureTask(new Callable<Void>() {
             @Override
-            public void run() {
+            public Void call() {
                 manager.taskEngine.executeTask(runtime, handle, callerMdc, task);
+                return null;
             }
         });
         handle.setWorkerTask(workerTask);
@@ -425,73 +412,28 @@ final class TaskSubmitter {
     /** 保留原项目语义：业务代码抛出 Error 时淘汰当前工作线程，而非被 FutureTask 静默吸收。 */
     private static final class ErrorPropagatingFutureTask extends FutureTask<Void> {
 
-        private volatile ErrorCapturingRunnable task;
-
-        private ErrorPropagatingFutureTask(Runnable runnable) {
-            this(new ErrorCapturingRunnable(runnable));
-        }
-
-        private ErrorPropagatingFutureTask(ErrorCapturingRunnable task) {
-            super(task, null);
-            this.task = task;
-        }
-
-        @Override
-        public void run() {
-            ErrorCapturingRunnable current = task;
-            try {
-                super.run();
-                Error failure = current == null ? null : current.getAndClearFailure();
-                if (failure != null) {
-                    throw failure;
-                }
-            } finally {
-                if (current != null) {
-                    current.releaseDelegate();
-                }
-                task = null;
-            }
-        }
-
-        @Override
-        protected void done() {
-            ErrorCapturingRunnable current = task;
-            if (isCancelled() && current != null) {
-                current.releaseDelegate();
-            }
-        }
-    }
-
-    private static final class ErrorCapturingRunnable implements Runnable {
-        private final AtomicReference<Runnable> delegate;
         private volatile Error failure;
 
-        private ErrorCapturingRunnable(Runnable delegate) {
-            this.delegate = new AtomicReference<Runnable>(delegate);
+        private ErrorPropagatingFutureTask(Callable<Void> callable) {
+            super(callable);
+        }
+
+        @Override
+        protected void setException(Throwable throwable) {
+            if (throwable instanceof Error) {
+                failure = (Error) throwable;
+            }
+            super.setException(throwable);
         }
 
         @Override
         public void run() {
-            Runnable current = delegate.getAndSet(null);
-            if (current == null) {
-                return;
-            }
-            try {
-                current.run();
-            } catch (Error error) {
-                failure = error;
-                throw error;
-            }
-        }
-
-        private Error getAndClearFailure() {
+            super.run();
             Error current = failure;
             failure = null;
-            return current;
-        }
-
-        private void releaseDelegate() {
-            delegate.set(null);
+            if (current != null) {
+                throw current;
+            }
         }
     }
 }
