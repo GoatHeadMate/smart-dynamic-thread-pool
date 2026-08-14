@@ -1,9 +1,9 @@
 # smart-dynamic-thread-pool
 
-一个**通用动态线程池组件**（Spring Boot 3 Starter）。它把「耗时后台任务」从 HTTP 请求线程安全地转移到多个**有界、命名、相互隔离**的业务线程池中执行，并支持**运行期动态调整** core / max / queue，配套管理台与监控前端。
+一个带诊断与受控自愈能力的**通用动态线程池组件**（Spring Boot 3 Starter）。它把「耗时后台任务」从 HTTP 请求线程安全地转移到多个**有界、命名、相互隔离**的业务线程池中执行，支持运行期动态调整、可靠停机、任务关系保护，并可选接入独立的 AgentScope 控制面进行故障诊断和有限恢复。
 
 - 组坐标：`com.YJ1ng:smart-dynamic-thread-pool-starter`
-- 技术栈：Spring Boot 3.2.x + Java 17（jakarta）+ Redisson 3.26（动态调整层，可选）
+- 技术栈：Spring Boot 3.2.x + Java 17 + Redisson 3.26（可选）+ AgentScope Java 2.0.1 `HarnessAgent`（自愈控制面，可选）
 
 ---
 
@@ -18,9 +18,14 @@
 | 主动取消 | 按业务 Key 取消 / 按 `Submission` 取消，只发中断不强杀 |
 | 结果发布隔离 | 独立完成执行器发布 Future 终态，用户回调不占用业务线程；Semaphore 有界背压 |
 | MDC 传递 | 提交时快照、执行时应用、结束后清空，日志可关联调用链 |
-| 优雅停机 | `SmartLifecycle` 多阶段有预算关闭，杜绝 ClassLoader 泄漏 |
+| 可靠结果终态 | 结果发布被放弃时 Future 立即进入取消型异常终态，不留下永久等待者；自有调度器的 `Error` 会传播到线程边界 |
+| 优雅停机 | Spring 异步停机回调只在资源真正收敛后执行；失败进入可重试的 `STOP_FAILED` |
+| 巡检心跳 | 恢复巡检和超时哨兵互相监测，可报告 `STALLED`、`FAILED`、`STRANDED` 等状态 |
+| 任务关系保护 | 可选父子任务作用域和有向 `Future.get/join` 等待保护，降低孤儿任务与线程饥饿死锁风险 |
+| 容器停机感知 | 同时兼容 `jakarta` / `javax` Managed Concurrency 命名空间，支持 TongWeb 等应用服务器停机信号 |
 | 动态调整 | 运行期改 core/max/queue，经 Redis 下发、启动时恢复历史配置 |
 | 队列策略 | 默认 `RESIZABLE`；CPU 专用池可选固定容量 `ARRAY`，实验后端可选 `PERMIT` |
+| AgentScope 自愈 | 业务 JVM 内 Probe 采集证据，独立 `HarnessAgent` 只读诊断，确定性策略签发有限恢复命令 |
 | 可插拔 | 配置中心（`IRegistry`）、线程工厂（`ThreadFactoryProvider`）、上下文清理（`ThreadContextCleaner`）均可扩展 |
 
 ---
@@ -31,6 +36,9 @@
 smart-dynamic-thread-pool
 ├── smart-dynamic-thread-pool-starter   # 核心 SDK（自动装配）
 ├── smart-dynamic-thread-pool-benchmark # JMH 性能基准（非生产依赖）
+├── smart-dynamic-thread-pool-healing-contract # Probe 与控制面的纯协议 JAR
+├── smart-dynamic-thread-pool-healing-probe    # 随业务应用部署的 JVM 内采集与命令执行适配器
+├── smart-dynamic-thread-pool-healing-agent    # 独立 AgentScope 2.0 HarnessAgent 控制服务（18081）
 ├── smart-dynamic-thread-pool-demo      # 使用示例（其他项目照着抄）
 ├── smart-dynamic-thread-pool-test      # 压测/验证应用
 ├── smart-dynamic-thread-pool-admin     # 管理台 REST（8089）
@@ -49,6 +57,10 @@ com.YJ1ng.threadpool.sdk
 ├── domain/   领域模型与公共 API 值对象（Submission/TaskOptions/PoolSnapshot/…）
 ├── service/  服务接口（顶层）
 │   ├── impl/    实现 + 执行引擎
+│   │   ├── container/  Jakarta/Javax 受管线程停机感知
+│   │   ├── context/    父子任务作用域与等待方向上下文
+│   │   ├── monitor/    巡检心跳
+│   │   └── scheduler/  ScheduledFuture Error 传播
 │   └── enums/   枚举
 ├── register/ 注册中心（IRegistry + Redis 实现）
 ├── trigger/  定时上报 + 变更监听器
@@ -75,6 +87,9 @@ cd ../smart-dynamic-thread-pool-admin && mvn spring-boot:run
 # 5.（可选）浏览器打开监控页
 open smart-dynamic-thread-pool-front/index.html
 ```
+
+本仓库在 Windows 上使用 `E:\Softwares\apache-maven-3.9.16\bin\mvn.cmd` 完成全 Reactor
+测试；如本机存在多个 Maven，请显式使用预期版本，避免被 IDE 或 `PATH` 中的旧版本覆盖。
 
 示例接口：
 
@@ -328,6 +343,10 @@ threadPool.updatePoolConfig("order-worker", 10, 20, 200, null);
 | `TaskOptions` | `sdk.domain` | 单任务配置（Builder：`taskName`/`taskKey`/`timeoutMillis`） |
 | `SubmitStatus` | `sdk.domain` | `ACCEPTED`/`DUPLICATE`/`BUSY`/`SHUTDOWN` |
 | `PoolSnapshot` / `CompletionSnapshot` | `sdk.domain` | 运行指标快照 |
+| `TaskRelationshipPolicy` | `sdk.domain` | 父子任务作用域和阻塞等待方向策略 |
+| `ResultPublicationAbandonedException` | `sdk.domain` | 结果发布被放弃时 Future 使用的取消型终态异常 |
+| `DynamicThreadPoolDiagnostics` | `sdk.service` | 自愈 Probe 使用的任务、线程栈、死锁与池状态只读接口 |
+| `DynamicThreadPoolRecoveryControl` | `sdk.service` | 只接受固定 `RecoveryAction` 白名单的本地恢复接口 |
 | `IDynamicThreadPoolService` | `sdk.service` | 查询/调整服务接口 |
 
 ---
@@ -396,12 +415,13 @@ public class ManagedThreadFactoryProvider implements ThreadFactoryProvider {
 | 注意点 | 说明 |
 |--------|------|
 | 任务要响应中断 | 超时/取消只发 `interrupt()`，不强杀；忽略中断的任务会继续跑 |
-| 结果发布被放弃 | 强制停机时不会在关闭线程执行用户回调；`Submission.isAbandoned()` 为 true 时可显式调用 `cancel()` 收敛 Future |
+| 结果发布被放弃 | 强制停机时不会在关闭线程执行用户回调；Future 已经是取消型异常终态，无需再次调用 `cancel()` 才能收敛 |
 | 外部客户端自带超时 | HTTP/HBase/SFTP 底层连接要配自己的 connect/read 超时 |
 | 防重范围 | 「单 JVM + 单池」，非跨节点分布式锁 |
 | 别阻塞请求线程 | 不要在请求线程里 `future.get()/join()` 等待 |
 | 满载返回 `BUSY` | 不 `CallerRuns`，不无限排队 |
 | Redis 可选 | `enabled=false` 时仍具备防重/超时/结果隔离/优雅停机，仅无远程动态调整 |
+| 自愈不是任意执行 | HarnessAgent 只能生成结构化候选计划；不能执行 Shell、文件操作、任意 HTTP 或实例重启 |
 
 ---
 
@@ -429,11 +449,149 @@ curl -X POST "http://localhost:8089/api/v1/dynamic/thread/pool/update_thread_poo
 
 修改后示例应用日志会打印 `dynamic thread pool adjust: pool=order-worker, core=10, max=20, queue=200`，再次查询列表可见新配置已生效。
 
-## 十三、线程池自动诊断与自愈详细设计
+## 十三、AgentScope 自动诊断与受控自愈
 
-本项目后续可在现有线程池数据面之上增加独立的 AgentScope 自愈控制面。设计文档见
-[智能线程池自动诊断与自愈系统详细设计](docs/agent-self-healing-design.md)。
+自愈链路已经实现，不再是规划中的功能。三个模块的部署形态不同：
 
-设计原则是：AgentScope 负责诊断和生成结构化修复计划，确定性策略负责安全校验，
-线程池执行器或外部运行平台负责实际恢复。核心 Starter 不直接依赖 AgentScope，避免
-模型服务不可用时影响基础任务执行。
+| 模块 | 形态 | 职责 |
+|------|------|------|
+| `healing-contract` | 普通 JAR | 定义事件、证据、计划、签名命令和结果协议；没有独立进程 |
+| `healing-probe` | 业务 JVM 内 Starter | 读取本地线程池/任务/线程栈，检测事故，验签并执行有限本地动作 |
+| `healing-agent` | 独立 Spring Boot 服务 | 使用 AgentScope Java 2.0.1 `HarnessAgent` 只读诊断，由确定性策略决定是否签发命令 |
+
+控制面直接依赖 `agentscope-harness`，不使用 Spring AI；核心 Starter 和业务任务执行路径不依赖模型服务。
+
+数据流如下：
+
+```text
+业务 JVM
+  DynamicThreadPoolManager
+          │ 本地只读诊断接口
+          ▼
+  Healing Probe ──EvidenceBundle──HTTP──▶ Healing Agent（18081）
+          ▲                                  │
+          │                                  ├─ HarnessAgent：只读工具、结构化 RecoveryPlan
+          │                                  └─ PolicyEngine：白名单/阈值/版本/HMAC
+          └────验签后的 RecoveryCommand───────┘
+          │
+          └─ DynamicThreadPoolRecoveryControl：幂等执行、配置版本校验、TTL 回滚
+```
+
+### 13.1 在业务应用中启用 Probe
+
+加入依赖：
+
+```xml
+<dependency>
+    <groupId>com.YJ1ng</groupId>
+    <artifactId>smart-dynamic-thread-pool-healing-probe</artifactId>
+    <version>1.0-SNAPSHOT</version>
+</dependency>
+```
+
+最小配置：
+
+```yaml
+dynamic:
+  thread:
+    pool:
+      healing:
+        enabled: true
+        application: ${spring.application.name}
+        instance-id: ${HOSTNAME:local-instance}
+        sample-interval: 5s
+        max-tasks-per-pool: 100
+        max-stack-depth: 64
+        retained-incidents: 256
+        command-signing-secret: ${HEALING_COMMAND_SIGNING_SECRET:}
+        control-plane:
+          enabled: true
+          endpoint: http://healing-agent:18081
+          request-timeout: 20s
+          dispatch-cooldown: 60s
+          auto-execute-commands: false
+```
+
+`healing.enabled` 默认是 `false`。`control-plane.enabled=false` 时 Probe 只做本地采样和事故检测，
+不会向外发请求；`auto-execute-commands=false` 时即使控制面返回签名命令也不会自动执行。
+
+### 13.2 启动独立 HarnessAgent 控制面
+
+默认端口为 `18081`。不启用模型时，服务仍可启动并返回安全升级结果；启用 DashScope 模型需要设置
+`DASHSCOPE_API_KEY`：
+
+```bash
+export DASHSCOPE_API_KEY=your-key
+export HEALING_COMMAND_SIGNING_SECRET=replace-with-a-long-random-secret
+export HEALING_AGENT_MODE=observe
+
+mvn -pl smart-dynamic-thread-pool-healing-agent spring-boot:run \
+  -Dspring-boot.run.arguments=--dynamic.thread.pool.healing.agent.enabled=true
+```
+
+自动模式要求 Agent 与 Probe 配置完全相同的 `HEALING_COMMAND_SIGNING_SECRET`。生产环境不要把密钥
+写进仓库，也不要通过 URL 或日志传递。
+
+| 模式 | 是否自动签发执行命令 | 用途 |
+|------|----------------------|------|
+| `OBSERVE` | 否 | 只诊断和记录，建议首先使用 |
+| `ASSISTED` | 否 | 返回建议，由人工或外部审批系统决定 |
+| `SAFE_AUTO` | 是 | 仅签发通过确定性白名单和证据校验的低风险动作 |
+| `GUARDED_AUTO` | 是 | 当前同样经过签名与策略校验，为后续更严格审批流程预留 |
+
+重要控制面配置：
+
+| 配置项（`dynamic.thread.pool.healing.agent.*`） | 默认 | 约束/说明 |
+|-----------------------------------------------|------|-----------|
+| `enabled` | `false` | 是否真正调用 AgentScope 模型；关闭时返回安全降级计划 |
+| `mode` | `OBSERVE` | `OBSERVE` / `ASSISTED` / `SAFE_AUTO` / `GUARDED_AUTO` |
+| `model` | `dashscope:qwen-plus` | AgentScope ModelRegistry 模型标识 |
+| `max-iters` | `4` | HarnessAgent 最大迭代数，允许 1~4 |
+| `timeout` | `15s` | 单次完整诊断调用总预算 |
+| `model-timeout` / `tool-timeout` | `8s` / `1s` | 单次模型/工具调用预算；两者均不重试 |
+| `max-concurrent-calls` | `4` | 控制面并发隔离上限，允许 1~32 |
+| `max-model-calls` / `max-tool-calls` | `4` / `8` | 单次诊断调用预算，上限分别为 8/16 |
+| `max-evidence-items` / `evidence-ttl` | `100` / `10m` | 内存证据仓库容量和过期时间 |
+| `command-signing-secret` | 空 | 自动模式必填；必须与 Probe 使用相同密钥 |
+| `command-expiration` | `30s` | 签名命令有效期 |
+| `minimum-confidence` | `80` | 接受模型候选动作的最低置信度 |
+| `max-automatic-recovery-attempts` | `3` | 同一事故自动恢复尝试上限 |
+
+注意：`agent.enabled` 控制是否调用模型，`mode` 控制策略是否允许自动签发，两者不是同一个开关。
+即使模型关闭，已知低风险事故仍可能由确定性 Runbook 形成候选动作；只有自动模式、签名密钥和全部
+策略条件同时满足时才会生成可执行命令。
+
+### 13.3 内部接口
+
+两个进程使用相同路径前缀，但监听地址不同，必须通过网关或服务间身份认证隔离，不能直接暴露公网。
+
+| 所属进程 | 方法与路径 | 说明 |
+|----------|------------|------|
+| Probe | `GET /internal/thread-pool-healing/snapshot` | 最近一次采样 |
+| Probe | `POST /internal/thread-pool-healing/sample` | 立即采样 |
+| Probe | `GET /internal/thread-pool-healing/incidents` | 当前保留的事故列表 |
+| Probe | `GET /internal/thread-pool-healing/pools/{pool}/tasks` | 运行/排队任务的脱敏信息 |
+| Probe | `GET /internal/thread-pool-healing/pools/{pool}/stacks` | 有界线程栈摘要 |
+| Probe | `POST /internal/thread-pool-healing/commands` | 验签并执行本地恢复命令 |
+| Agent | `POST /internal/thread-pool-healing/diagnose` | 只生成结构化诊断计划 |
+| Agent | `POST /internal/thread-pool-healing/decide` | 诊断后执行确定性策略决策 |
+| Agent | `GET /internal/thread-pool-healing/capabilities` | 查询诊断/执行边界 |
+| Agent | `GET /internal/thread-pool-healing/decisions` | 查询内存中的策略决策记录 |
+
+### 13.4 安全边界与当前限制
+
+- HarnessAgent 仅保留 `get_current_incident_evidence` 和 `get_current_recovery_history` 两个只读工具；
+  文件系统、Shell、Memory、Subagent、动态 Skill 和工作区能力全部禁用。
+- 模型输出只是一份候选 `RecoveryPlan`。确定性策略负责动作白名单、置信度、尝试次数、参数上限、
+  目标池和配置版本校验，并使用 HMAC 签名。
+- Probe 再次校验签名、应用、实例和有效期；Starter 按 `commandId` 幂等，并拒绝过期配置版本。
+- 本地仅支持工作线程恢复、安全任务取消/中断、接纳模式调整、临时扩缩容和恢复基线；Pod drain、
+  实例重启等平台动作明确拒绝，必须由未来独立的外部执行器承担。
+- 当前证据、事故和决策存储为进程内内存实现，控制面重启后不会保留；尚未实现生产级数据库、HA、
+  指标导出、分布式事故合并和人工审批工作流。
+
+进一步设计、源码依据与演进边界见：
+
+- [智能线程池自动诊断与自愈系统详细设计](docs/agent-self-healing-design.md)
+- [基于 AgentScope 2.0.1 源码的自愈架构重设计](docs/agentscope-source-grounded-healing-redesign.md)
+- [线程池性能优化设计](docs/thread-pool-performance-optimization-design.md)
