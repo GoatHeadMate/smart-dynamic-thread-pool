@@ -420,6 +420,8 @@ class DynamicThreadPoolManagerCompatibilityTest {
             }
             assertNotNull(abandoned);
             assertTrue(manager.getCompletionSnapshot().getAbandonedCount() >= 1L);
+            assertTrue(abandoned.getFuture().isDone());
+            assertTrue(abandoned.getFuture().isCancelled());
             releaseCallbacks.countDown();
             assertTrue(abandoned.cancel(false));
             assertTrue(abandoned.getFuture().isCancelled());

@@ -3,6 +3,7 @@ package com.YJ1ng.threadpool.sdk.config;
 import com.YJ1ng.threadpool.sdk.service.DynamicThreadPoolManager;
 import com.YJ1ng.threadpool.sdk.service.impl.DynamicThreadPoolManagerImpl;
 import com.YJ1ng.threadpool.sdk.domain.PoolDefinition;
+import com.YJ1ng.threadpool.sdk.domain.TaskRelationshipPolicy;
 import com.YJ1ng.threadpool.sdk.common.queue.ResizableQueueImplementation;
 import com.YJ1ng.threadpool.sdk.service.impl.DynamicThreadPoolService;
 import com.YJ1ng.threadpool.sdk.service.IDynamicThreadPoolService;
@@ -62,6 +63,14 @@ public class DynamicThreadPoolAutoConfig {
                 || environment.containsProperty("dynamic.thread.pool.shutdown-await-millis")
                 || environment.containsProperty("dynamic.thread.pool.timeout-scheduler-threads")
                 || environment.containsProperty("dynamic.thread.pool.completion-capacity")
+                || environment.containsProperty("dynamic.thread.pool.monitor-stall-millis")
+                || environment.containsProperty("dynamic.thread.pool.task-relationship")
+                || environment.containsProperty(
+                "dynamic.thread.pool.task-relationship.parent-child-scope-enabled")
+                || environment.containsProperty(
+                "dynamic.thread.pool.task-relationship.blocking-wait-protection-enabled")
+                || environment.containsProperty(
+                "dynamic.thread.pool.task-relationship.allowed-wait-directions")
                 || environment.containsProperty("dynamic.thread.pool.performance")
                 || environment.containsProperty(
                 "dynamic.thread.pool.performance.resizable-queue-implementation")
@@ -156,7 +165,12 @@ public class DynamicThreadPoolAutoConfig {
                 recoveryScheduler,
                 recoverySchedulerManaged,
                 ResizableQueueImplementation.parse(effectiveProperties.getPerformance()
-                        .getResizableQueueImplementation()));
+                        .getResizableQueueImplementation()),
+                effectiveProperties.getMonitorStallMillis(),
+                TaskRelationshipPolicy.of(
+                        effectiveProperties.getTaskRelationship().isParentChildScopeEnabled(),
+                        effectiveProperties.getTaskRelationship().isBlockingWaitProtectionEnabled(),
+                        effectiveProperties.getTaskRelationship().getAllowedWaitDirections()));
         manager.configureThreadContextCleaners(cleaners.orderedStream().toList());
         LOGGER.info("dynamic thread pool manager prepared: pools={}, managedThreadFactory={}",
                 definitions.size(), managedThreadFactory != null);

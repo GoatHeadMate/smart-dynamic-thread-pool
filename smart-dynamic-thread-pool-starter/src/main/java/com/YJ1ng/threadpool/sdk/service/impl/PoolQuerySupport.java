@@ -79,7 +79,8 @@ final class PoolQuerySupport {
                     manager.core.completionHandoffRetryCount.get(),
                     manager.core.completionFallbackCount.get(),
                     manager.core.completionAbandonedCount.get(),
-                    "UNAVAILABLE", 0L, 0L, 0L, 0);
+                    "UNAVAILABLE", 0L, 0L, 0L, 0,
+                    manager.recoveryMonitorState());
         }
         ExecutorRecovery recovery = manager.core.completionRecovery;
         return new CompletionSnapshot(executor.getPoolSize(), executor.getMaximumPoolSize(),
@@ -92,7 +93,8 @@ final class PoolQuerySupport {
                 recovery == null ? 0L : recovery.getAttemptCount(),
                 recovery == null ? 0L : recovery.getSuccessCount(),
                 recovery == null ? 0L : recovery.getFailureCount(),
-                recovery == null ? 0 : recovery.getConsecutiveFailures());
+                recovery == null ? 0 : recovery.getConsecutiveFailures(),
+                manager.recoveryMonitorState());
     }
 
     void updatePoolConfig(String poolName, int coreSize, int maxSize,
@@ -122,8 +124,9 @@ final class PoolQuerySupport {
         ThreadPoolExecutor executor = runtime.executor;
         BlockingQueue<Runnable> queue = executor.getQueue();
         int currentQueueCapacity = WorkQueueFactory.capacity(queue);
-        CapacityAdjustableQueue adjustableQueue = queue instanceof CapacityAdjustableQueue
-                ? (CapacityAdjustableQueue) queue : null;
+        BlockingQueue<Runnable> underlyingQueue = WorkQueueFactory.unwrap(queue);
+        CapacityAdjustableQueue adjustableQueue = underlyingQueue instanceof CapacityAdjustableQueue
+                ? (CapacityAdjustableQueue) underlyingQueue : null;
         if (queueCapacity > 0 && adjustableQueue == null
                 && queueCapacity != currentQueueCapacity) {
             throw new IllegalArgumentException("queue capacity cannot be changed for queue type: "
@@ -195,9 +198,11 @@ final class PoolQuerySupport {
                 executor.setMaximumPoolSize(baselineMax);
             }
             BlockingQueue<Runnable> queue = executor.getQueue();
+            BlockingQueue<Runnable> underlyingQueue = WorkQueueFactory.unwrap(queue);
             if (runtime.baselineQueueCapacity > 0
-                    && queue instanceof CapacityAdjustableQueue) {
-                ((CapacityAdjustableQueue) queue).setCapacity(runtime.baselineQueueCapacity);
+                    && underlyingQueue instanceof CapacityAdjustableQueue) {
+                ((CapacityAdjustableQueue) underlyingQueue)
+                        .setCapacity(runtime.baselineQueueCapacity);
             }
             runtime.defaultTimeoutMillis = runtime.baselineDefaultTimeoutMillis;
             runtime.temporaryResizeExpiresAtMillis = 0L;

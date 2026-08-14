@@ -4,6 +4,9 @@ import com.YJ1ng.threadpool.sdk.domain.QueueType;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.util.LinkedHashMap;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -32,6 +35,12 @@ public class DynamicThreadPoolAutoProperties {
 
     /** 性能实验和队列后端配置。默认保持当前锁式可伸缩队列。 */
     private PerformanceProperties performance = new PerformanceProperties();
+
+    /** 内部周期巡检超过该时间未完成一轮时标记为 STALLED。 */
+    private long monitorStallMillis = 30000L;
+
+    /** 父子任务作用域和阻塞等待方向保护。 */
+    private TaskRelationshipProperties taskRelationship = new TaskRelationshipProperties();
 
     /**
      * 线程资源查找失败时是否必须阻止启动。默认关闭，以便同一构件同时支持 Tomcat 和 TongWeb：
@@ -93,6 +102,23 @@ public class DynamicThreadPoolAutoProperties {
 
     public void setPerformance(PerformanceProperties performance) {
         this.performance = performance == null ? new PerformanceProperties() : performance;
+    }
+
+    public long getMonitorStallMillis() {
+        return monitorStallMillis;
+    }
+
+    public void setMonitorStallMillis(long monitorStallMillis) {
+        this.monitorStallMillis = monitorStallMillis;
+    }
+
+    public TaskRelationshipProperties getTaskRelationship() {
+        return taskRelationship;
+    }
+
+    public void setTaskRelationship(TaskRelationshipProperties taskRelationship) {
+        this.taskRelationship = taskRelationship == null
+                ? new TaskRelationshipProperties() : taskRelationship;
     }
 
     public boolean isRequireManagedThreadFactory() {
@@ -355,6 +381,42 @@ public class DynamicThreadPoolAutoProperties {
         public void setResizableQueueImplementation(String resizableQueueImplementation) {
             this.resizableQueueImplementation = resizableQueueImplementation == null
                     ? "LOCKED" : resizableQueueImplementation;
+        }
+    }
+
+    /**
+     * 两项功能默认关闭，保持现有提交热路径与非结构化子任务语义。
+     * 启用等待保护后，只允许列表中的同代池方向阻塞等待。
+     */
+    public static class TaskRelationshipProperties {
+        private boolean parentChildScopeEnabled = false;
+        private boolean blockingWaitProtectionEnabled = false;
+        private List<String> allowedWaitDirections = new ArrayList<String>(
+                Arrays.asList("smart-coordinator->smart-worker"));
+
+        public boolean isParentChildScopeEnabled() {
+            return parentChildScopeEnabled;
+        }
+
+        public void setParentChildScopeEnabled(boolean parentChildScopeEnabled) {
+            this.parentChildScopeEnabled = parentChildScopeEnabled;
+        }
+
+        public boolean isBlockingWaitProtectionEnabled() {
+            return blockingWaitProtectionEnabled;
+        }
+
+        public void setBlockingWaitProtectionEnabled(boolean blockingWaitProtectionEnabled) {
+            this.blockingWaitProtectionEnabled = blockingWaitProtectionEnabled;
+        }
+
+        public List<String> getAllowedWaitDirections() {
+            return allowedWaitDirections;
+        }
+
+        public void setAllowedWaitDirections(List<String> allowedWaitDirections) {
+            this.allowedWaitDirections = allowedWaitDirections == null
+                    ? new ArrayList<String>() : new ArrayList<String>(allowedWaitDirections);
         }
     }
 }

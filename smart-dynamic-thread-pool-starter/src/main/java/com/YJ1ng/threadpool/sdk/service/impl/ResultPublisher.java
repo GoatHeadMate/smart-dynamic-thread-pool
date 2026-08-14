@@ -2,6 +2,7 @@ package com.YJ1ng.threadpool.sdk.service.impl;
 import com.YJ1ng.threadpool.sdk.service.enums.TaskOutcome;
 import com.YJ1ng.threadpool.sdk.service.enums.ManagedExecution;
 import com.YJ1ng.threadpool.sdk.common.ManagerUtils;
+import com.YJ1ng.threadpool.sdk.service.impl.context.TaskExecutionContexts;
 
 import com.YJ1ng.threadpool.sdk.spi.ThreadContextCleaner;
 
@@ -79,6 +80,8 @@ final class ResultPublisher {
         if (!handle.markCleanupDone()) {
             return;
         }
+        handle.cancelChildren(true);
+        handle.unregisterFromParent();
         handle.cancelTimeout();
         core.runningTasks.remove(handle.internalTaskKey, handle);
     }
@@ -111,7 +114,7 @@ final class ResultPublisher {
     }
 
     private void abandonCompletion(CompletionRunnable completion, String reason) {
-        if (!completion.abandon()) {
+        if (!completion.abandon(reason)) {
             return;
         }
         core.completionAbandonedCount.incrementAndGet();
@@ -149,6 +152,10 @@ final class ResultPublisher {
 
         private void runClaimed(boolean preserveCallerContext, Map<String, String> callerMdc) {
             ManagedExecution previous = core.enterManagedExecution(ManagedExecution.COMPLETION);
+            boolean waitProtection =
+                    manager.relationshipPolicy.isBlockingWaitProtectionEnabled();
+            Boolean previousCompletion = waitProtection
+                    ? TaskExecutionContexts.enterCompletion() : null;
             try {
                 if (preserveCallerContext) {
                     try {
@@ -161,6 +168,9 @@ final class ResultPublisher {
                     runCompletion();
                 }
             } finally {
+                if (waitProtection) {
+                    TaskExecutionContexts.restoreCompletion(previousCompletion);
+                }
                 core.restoreManagedExecution(previous);
             }
         }
@@ -170,7 +180,8 @@ final class ResultPublisher {
             Throwable before = core.clearThreadContexts(cleaners, "completion-before");
             if (before != null) {
                 core.clearThreadContexts(cleaners, "completion-after-preparation-failure");
-                if (handle.getResultFuture().tryMarkAbandoned()) {
+                if (handle.getResultFuture().tryCompleteAbandoned(
+                        "completion context preparation failed", before)) {
                     core.completionAbandonedCount.incrementAndGet();
                 }
                 if (releasePermitAfterRun) {
@@ -212,11 +223,11 @@ final class ResultPublisher {
             }
         }
 
-        private boolean abandon() {
+        private boolean abandon(String reason) {
             if (!executionClaimed.compareAndSet(false, true)) {
                 return false;
             }
-            boolean abandoned = handle.getResultFuture().tryMarkAbandoned();
+            boolean abandoned = handle.getResultFuture().tryCompleteAbandoned(reason, null);
             if (abandoned) {
                 handle.releaseCompletionPermit();
             }

@@ -2,6 +2,8 @@ package com.YJ1ng.threadpool.sdk.service.impl;
 import com.YJ1ng.threadpool.sdk.service.enums.TaskOutcome;
 import com.YJ1ng.threadpool.sdk.service.enums.TaskState;
 import com.YJ1ng.threadpool.sdk.domain.TaskRecoveryHints;
+import com.YJ1ng.threadpool.sdk.domain.TaskRelationshipPolicy;
+import com.YJ1ng.threadpool.sdk.service.impl.context.ChildTaskScope;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -13,7 +15,7 @@ import java.util.concurrent.Semaphore;
  * 单个任务的内部句柄，同时关联工作任务、超时 Future 和对外结果 Future。
  * 原子状态保证「开始执行」和「排队取消」只有一方成功；cleanupDone 保证资源只释放一次。
  */
-final class TaskHandle<T> implements CancellationController {
+class TaskHandle<T> implements CancellationController, ChildTaskScope.ChildTask {
 
     private static final VarHandle TIMEOUT_FUTURE;
     private static final VarHandle STATE;
@@ -78,6 +80,28 @@ final class TaskHandle<T> implements CancellationController {
         this.submittedAtEpochMillis = System.currentTimeMillis();
         this.submittedNanos = System.nanoTime();
         this.lastStateChangeNanos = submittedNanos;
+    }
+
+    static <T> TaskHandle<T> create(TaskEngine taskEngine,
+                                    PoolRuntime runtime,
+                                    String poolName,
+                                    String taskName,
+                                    String businessTaskKey,
+                                    TaskIdentity internalTaskKey,
+                                    TaskRecoveryHints recoveryHints,
+                                    Object ownerGenerationIdentity,
+                                    TaskRelationshipPolicy relationshipPolicy,
+                                    ChildTaskScope parentTaskScope) {
+        if (relationshipPolicy != null && relationshipPolicy.requiresTaskContext()) {
+            return new ScopedTaskHandle<T>(taskEngine, runtime, poolName, taskName,
+                    businessTaskKey, internalTaskKey, recoveryHints,
+                    ownerGenerationIdentity,
+                    relationshipPolicy.isParentChildScopeEnabled()
+                            ? new ChildTaskScope() : null,
+                    parentTaskScope);
+        }
+        return new TaskHandle<T>(taskEngine, runtime, poolName, taskName,
+                businessTaskKey, internalTaskKey, recoveryHints);
     }
 
     TaskResultFuture<T> getResultFuture() {
@@ -199,6 +223,25 @@ final class TaskHandle<T> implements CancellationController {
         }
     }
 
+    boolean registerWithParent() {
+        return true;
+    }
+
+    void unregisterFromParent() {
+    }
+
+    void cancelChildren(boolean mayInterruptIfRunning) {
+    }
+
+    Object relationshipGenerationIdentity() { return null; }
+
+    ChildTaskScope childTaskScope() { return null; }
+
+    @Override
+    public void cancelFromParent(boolean mayInterruptIfRunning) {
+        resultFuture.cancelIsolated(mayInterruptIfRunning);
+    }
+
     @Override
     public boolean cancel(boolean mayInterruptIfRunning, boolean isolate) {
         return taskEngine.cancelResultFuture(this, mayInterruptIfRunning, isolate);
@@ -207,5 +250,62 @@ final class TaskHandle<T> implements CancellationController {
     @Override
     public void finishCancellationPublication() {
         releaseCompletionPermit();
+    }
+
+    /** 只在显式启用父子作用域或等待保护时使用，不改变默认句柄布局。 */
+    private static final class ScopedTaskHandle<T> extends TaskHandle<T> {
+        final Object generationIdentity;
+        final ChildTaskScope childTaskScope;
+        final ChildTaskScope parentTaskScope;
+
+        private ScopedTaskHandle(TaskEngine taskEngine,
+                                 PoolRuntime runtime,
+                                 String poolName,
+                                 String taskName,
+                                 String businessTaskKey,
+                                 TaskIdentity internalTaskKey,
+                                 TaskRecoveryHints recoveryHints,
+                                 Object generationIdentity,
+                                 ChildTaskScope childTaskScope,
+                                 ChildTaskScope parentTaskScope) {
+            super(taskEngine, runtime, poolName, taskName, businessTaskKey,
+                    internalTaskKey, recoveryHints);
+            this.generationIdentity = generationIdentity;
+            this.childTaskScope = childTaskScope;
+            this.parentTaskScope = parentTaskScope;
+        }
+
+        @Override
+        boolean registerWithParent() {
+            if (parentTaskScope == null) {
+                return true;
+            }
+            boolean registered = parentTaskScope.register(this);
+            if (registered && isCleanupDone()) {
+                parentTaskScope.unregister(this);
+            }
+            return registered;
+        }
+
+        @Override
+        void unregisterFromParent() {
+            if (parentTaskScope != null) {
+                parentTaskScope.unregister(this);
+            }
+        }
+
+        @Override
+        void cancelChildren(boolean mayInterruptIfRunning) {
+            if (childTaskScope == null) {
+                return;
+            }
+            for (ChildTaskScope.ChildTask child : childTaskScope.closeAndSnapshot()) {
+                child.cancelFromParent(mayInterruptIfRunning);
+            }
+        }
+
+        @Override Object relationshipGenerationIdentity() { return generationIdentity; }
+
+        @Override ChildTaskScope childTaskScope() { return childTaskScope; }
     }
 }

@@ -3,6 +3,7 @@ import com.YJ1ng.threadpool.sdk.service.enums.TaskOutcome;
 import com.YJ1ng.threadpool.sdk.service.enums.TaskState;
 import com.YJ1ng.threadpool.sdk.service.enums.ManagedExecution;
 import com.YJ1ng.threadpool.sdk.common.ManagerUtils;
+import com.YJ1ng.threadpool.sdk.service.impl.context.TaskExecutionContexts;
 
 import com.YJ1ng.threadpool.sdk.spi.ThreadContextCleaner;
 import org.slf4j.MDC;
@@ -15,10 +16,12 @@ import java.util.concurrent.TimeoutException;
 /** 业务任务的执行、超时与取消编排。 */
 final class TaskEngine {
 
+    private final DynamicThreadPoolManagerImpl manager;
     private final ManagerCore core;
     private final ResultPublisher publisher;
 
-    TaskEngine(ManagerCore core, ResultPublisher publisher) {
+    TaskEngine(DynamicThreadPoolManagerImpl manager, ManagerCore core, ResultPublisher publisher) {
+        this.manager = manager;
         this.core = core;
         this.publisher = publisher;
     }
@@ -39,9 +42,20 @@ final class TaskEngine {
             return;
         }
         handle.setWorkerThread(Thread.currentThread());
+        TaskExecutionContexts.TaskContext previousTask = null;
+        boolean taskContextEntered = false;
         try {
+            if (manager.relationshipPolicy.requiresTaskContext()) {
+                previousTask = TaskExecutionContexts.enterTask(
+                        handle.relationshipGenerationIdentity(),
+                        handle.poolName, handle.childTaskScope());
+                taskContextEntered = true;
+            }
             executeManagedTask(runtime, handle, callerMdc, task);
         } finally {
+            if (taskContextEntered) {
+                TaskExecutionContexts.restoreTask(previousTask);
+            }
             handle.clearWorkerThread();
             core.restoreManagedExecution(previous);
         }
@@ -51,6 +65,17 @@ final class TaskEngine {
                                         Map<String, String> callerMdc, Callable<T> task) {
         // 取消线程若先把 QUEUED 推进为 CANCELLED，工作线程不得再进入业务代码。
         if (!handle.tryStart()) {
+            return;
+        }
+
+        if (manager.observeManagedShutdown("worker-before-task")) {
+            handle.markFinished();
+            publisher.finishHandle(handle);
+            if (handle.claimOutcome(TaskOutcome.SHUTDOWN)) {
+                publisher.publishFailure(handle,
+                        new java.util.concurrent.CancellationException(
+                                "container requested managed thread shutdown"));
+            }
             return;
         }
 
@@ -118,6 +143,9 @@ final class TaskEngine {
     void executeTimeoutTask(PoolRuntime runtime, TaskHandle<?> handle, long timeoutMillis) {
         ManagedExecution previous = core.enterManagedExecution(ManagedExecution.TIMEOUT);
         try {
+            if (manager.observeManagedShutdown("timeout-task")) {
+                return;
+            }
             TimeoutException exception = new TimeoutException(
                     "task exceeded timeout " + timeoutMillis + "ms: " + handle.taskName);
             if (!handle.claimOutcome(TaskOutcome.TIMED_OUT)) {
@@ -133,9 +161,7 @@ final class TaskEngine {
 
     boolean cancelResultFuture(TaskHandle<?> handle, boolean mayInterruptIfRunning, boolean isolate) {
         if (handle.getResultFuture().isAbandoned()) {
-            return isolate
-                    ? handle.getResultFuture().cancelIsolated(mayInterruptIfRunning)
-                    : handle.getResultFuture().cancelDirect(mayInterruptIfRunning);
+            return true;
         }
         if (handle.getOutcome() != TaskOutcome.PENDING) {
             if (handle.getOutcome() != TaskOutcome.CANCELLED) {

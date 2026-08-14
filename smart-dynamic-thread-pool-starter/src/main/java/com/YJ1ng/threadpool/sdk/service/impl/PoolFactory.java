@@ -5,6 +5,8 @@ import com.YJ1ng.threadpool.sdk.common.ManagerConstants;
 import com.YJ1ng.threadpool.sdk.common.queue.CapacityAdjustableQueue;
 import com.YJ1ng.threadpool.sdk.common.queue.ResizableQueueImplementation;
 import com.YJ1ng.threadpool.sdk.domain.PoolDefinition;
+import com.YJ1ng.threadpool.sdk.service.impl.scheduler.ErrorPropagatingScheduledThreadPoolExecutor;
+import com.YJ1ng.threadpool.sdk.service.impl.container.ManagedShutdownAwareBlockingQueue;
 
 import com.YJ1ng.threadpool.sdk.domain.PoolSnapshot;
 import org.slf4j.Logger;
@@ -147,7 +149,7 @@ final class PoolFactory {
     }
 
     static ScheduledThreadPoolExecutor createTimeoutScheduler(int threads, ThreadFactory threadFactory) {
-        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(
+        ScheduledThreadPoolExecutor scheduler = new ErrorPropagatingScheduledThreadPoolExecutor(
                 threads, new NamedThreadFactory("smart-timeout-", threadFactory));
         scheduler.setRemoveOnCancelPolicy(true);
         scheduler.prestartAllCoreThreads();
@@ -193,7 +195,7 @@ final class PoolFactory {
     }
 
     static ScheduledThreadPoolExecutor createRecoveryScheduler(ThreadFactory threadFactory) {
-        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(
+        ScheduledThreadPoolExecutor scheduler = new ErrorPropagatingScheduledThreadPoolExecutor(
                 1, new NamedThreadFactory("smart-recovery-", threadFactory));
         scheduler.setRemoveOnCancelPolicy(true);
         scheduler.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
@@ -212,11 +214,20 @@ final class PoolFactory {
                                                 Map<String, Integer> quotas,
                                                 ThreadFactory threadFactory,
                                                 ResizableQueueImplementation implementation) {
+        return createPools(definitions, quotas, threadFactory, implementation, null);
+    }
+
+    static Map<String, PoolRuntime> createPools(List<PoolDefinition> definitions,
+                                                Map<String, Integer> quotas,
+                                                ThreadFactory threadFactory,
+                                                ResizableQueueImplementation implementation,
+                                                DynamicThreadPoolManagerImpl manager) {
         Map<String, PoolRuntime> built = new LinkedHashMap<String, PoolRuntime>();
         for (PoolDefinition def : definitions) {
             String name = ManagerUtils.normalizePoolName(def.name);
             Integer quota = quotas.get(name);
-            built.put(name, createPool(def, quota == null ? 1 : quota, threadFactory, implementation));
+            built.put(name, createPool(def, quota == null ? 1 : quota, threadFactory,
+                    implementation, manager));
         }
         return built;
     }
@@ -228,7 +239,20 @@ final class PoolFactory {
     static PoolRuntime createPool(PoolDefinition def, int completionCapacity,
                                   ThreadFactory threadFactory,
                                   ResizableQueueImplementation implementation) {
+        return createPool(def, completionCapacity, threadFactory, implementation, null);
+    }
+
+    private static PoolRuntime createPool(PoolDefinition def, int completionCapacity,
+                                          ThreadFactory threadFactory,
+                                          ResizableQueueImplementation implementation,
+                                          DynamicThreadPoolManagerImpl manager) {
         BlockingQueue<Runnable> queue = WorkQueueFactory.create(def, implementation);
+        ManagedShutdownAwareBlockingQueue<Runnable> managedQueue = null;
+        if (manager != null && manager.managedThreadShutdownProbe.isAvailable()) {
+            managedQueue = new ManagedShutdownAwareBlockingQueue<Runnable>(queue,
+                    () -> manager.observeManagedShutdown("business-queue-idle"));
+            queue = managedQueue;
+        }
         String prefix = ManagerUtils.trimToDefault(def.threadNamePrefix, "smart-" + def.name + "-");
         ThreadPoolExecutor executor = new ThreadPoolExecutor(
                 def.coreSize,
@@ -239,6 +263,9 @@ final class PoolFactory {
                 new NamedThreadFactory(prefix, threadFactory),
                 new ThreadPoolExecutor.AbortPolicy());
         executor.allowCoreThreadTimeOut(def.allowCoreThreadTimeout);
+        if (managedQueue != null) {
+            managedQueue.attachOwner(executor);
+        }
         executor.prestartAllCoreThreads();
         ExecutorRecovery recovery = new ExecutorRecovery("business executor " + def.name);
         recovery.attach(executor);

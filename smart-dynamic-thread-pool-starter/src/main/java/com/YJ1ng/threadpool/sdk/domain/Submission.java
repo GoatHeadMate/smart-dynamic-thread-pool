@@ -87,7 +87,8 @@ public final class Submission<T> {
 
     /**
      * 判断结果发布是否因强制停机或完成基础设施失效而被安全放弃。
-     * 被放弃的根 Future 不再自动进入原任务终态；持有方可调用 {@link #cancel(boolean)} 收敛它。
+     * 被放弃的根 Future 已经以 {@link ResultPublicationAbandonedException}
+     * 进入取消终态，会唤醒所有等待者。
      */
     public boolean isAbandoned() {
         return future instanceof com.YJ1ng.threadpool.sdk.service.impl.TaskResultFuture

@@ -16,6 +16,9 @@ import com.YJ1ng.threadpool.sdk.domain.CompletionSnapshot;
 import com.YJ1ng.threadpool.sdk.domain.PoolSnapshot;
 import com.YJ1ng.threadpool.sdk.domain.Submission;
 import com.YJ1ng.threadpool.sdk.domain.TaskOptions;
+import com.YJ1ng.threadpool.sdk.domain.TaskRelationshipPolicy;
+import com.YJ1ng.threadpool.sdk.service.impl.container.ManagedThreadShutdownProbe;
+import com.YJ1ng.threadpool.sdk.service.impl.monitor.MonitorHeartbeat;
 import com.YJ1ng.threadpool.sdk.spi.ThreadContextCleaner;
 
 import java.util.ArrayList;
@@ -30,6 +33,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** {@link DynamicThreadPoolManager} 的实现：持有状态，其余能力委托给协作组件。 */
@@ -44,10 +48,14 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
     final ThreadFactory threadFactory;
     final ScheduledExecutorService managedRecoveryScheduler;
     final boolean managedRecoverySchedulerOwnedByContainer;
+    final long monitorStallMillis;
+    final TaskRelationshipPolicy relationshipPolicy;
+    final ManagedThreadShutdownProbe managedThreadShutdownProbe;
+    final boolean managedThreadShutdownProbeAvailable;
 
     final ManagerCore core = new ManagerCore();
     final ResultPublisher publisher = new ResultPublisher(this, core);
-    final TaskEngine taskEngine = new TaskEngine(core, publisher);
+    final TaskEngine taskEngine = new TaskEngine(this, core, publisher);
     private final TaskSubmitter submitter;
     final PoolQuerySupport querySupport;
     private final HealingQuerySupport healingQuerySupport;
@@ -62,6 +70,12 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
     volatile ScheduledExecutorService recoveryScheduler;
     volatile boolean recoverySchedulerOwned;
     volatile ScheduledFuture<?> recoveryMonitorFuture;
+    volatile ScheduledFuture<?> timeoutSentinelFuture;
+    volatile MonitorHeartbeat recoveryMonitorHeartbeat = new MonitorHeartbeat();
+    volatile MonitorHeartbeat timeoutSentinelHeartbeat = new MonitorHeartbeat();
+    volatile boolean recoveryMonitorUnhealthy;
+    volatile Object generationIdentity = new Object();
+    final AtomicBoolean managedThreadShutdownSignal = new AtomicBoolean(false);
     volatile CountDownLatch shutdownCompleted = new CountDownLatch(1);
     volatile List<ThreadPoolExecutor> lingeringExecutors = Collections.emptyList();
     Thread shutdownOwner;
@@ -71,7 +85,8 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
                                         int timeoutSchedulerThreads,
                                         ThreadFactory threadFactory) {
         this(poolDefinitions, shutdownAwaitMillis, timeoutSchedulerThreads,
-                0, threadFactory, null, false, ResizableQueueImplementation.LOCKED);
+                0, threadFactory, null, false, ResizableQueueImplementation.LOCKED,
+                30000L, TaskRelationshipPolicy.disabled());
     }
 
     public DynamicThreadPoolManagerImpl(List<PoolDefinition> poolDefinitions,
@@ -82,7 +97,8 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
                                         boolean recoverySchedulerManaged) {
         this(poolDefinitions, shutdownAwaitMillis, timeoutSchedulerThreads,
                 0, threadFactory, recoveryScheduler, recoverySchedulerManaged,
-                ResizableQueueImplementation.LOCKED);
+                ResizableQueueImplementation.LOCKED, 30000L,
+                TaskRelationshipPolicy.disabled());
     }
 
     public DynamicThreadPoolManagerImpl(List<PoolDefinition> poolDefinitions,
@@ -94,7 +110,8 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
                                         boolean recoverySchedulerManaged) {
         this(poolDefinitions, shutdownAwaitMillis, timeoutSchedulerThreads,
                 requestedCompletionCapacity, threadFactory, recoveryScheduler,
-                recoverySchedulerManaged, ResizableQueueImplementation.LOCKED);
+                recoverySchedulerManaged, ResizableQueueImplementation.LOCKED,
+                30000L, TaskRelationshipPolicy.disabled());
     }
 
     public DynamicThreadPoolManagerImpl(List<PoolDefinition> poolDefinitions,
@@ -105,6 +122,22 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
                                         ScheduledExecutorService recoveryScheduler,
                                         boolean recoverySchedulerManaged,
                                         ResizableQueueImplementation resizableQueueImplementation) {
+        this(poolDefinitions, shutdownAwaitMillis, timeoutSchedulerThreads,
+                requestedCompletionCapacity, threadFactory, recoveryScheduler,
+                recoverySchedulerManaged, resizableQueueImplementation, 30000L,
+                TaskRelationshipPolicy.disabled());
+    }
+
+    public DynamicThreadPoolManagerImpl(List<PoolDefinition> poolDefinitions,
+                                        long shutdownAwaitMillis,
+                                        int timeoutSchedulerThreads,
+                                        int requestedCompletionCapacity,
+                                        ThreadFactory threadFactory,
+                                        ScheduledExecutorService recoveryScheduler,
+                                        boolean recoverySchedulerManaged,
+                                        ResizableQueueImplementation resizableQueueImplementation,
+                                        long monitorStallMillis,
+                                        TaskRelationshipPolicy relationshipPolicy) {
         this.poolDefinitions = poolDefinitions == null
                 ? Collections.<PoolDefinition>emptyList()
                 : new ArrayList<PoolDefinition>(poolDefinitions);
@@ -116,6 +149,14 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
         this.threadFactory = threadFactory;
         this.managedRecoveryScheduler = recoveryScheduler;
         this.managedRecoverySchedulerOwnedByContainer = recoverySchedulerManaged;
+        if (monitorStallMillis <= 0L) {
+            throw new IllegalArgumentException("monitorStallMillis must be greater than zero");
+        }
+        this.monitorStallMillis = monitorStallMillis;
+        this.relationshipPolicy = relationshipPolicy == null
+                ? TaskRelationshipPolicy.disabled() : relationshipPolicy;
+        this.managedThreadShutdownProbe = ManagedThreadShutdownProbe.defaultProbe();
+        this.managedThreadShutdownProbeAvailable = managedThreadShutdownProbe.isAvailable();
         this.submitter = new TaskSubmitter(this);
         this.querySupport = new PoolQuerySupport(this);
         this.healingQuerySupport = new HealingQuerySupport(this);
@@ -271,11 +312,7 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
 
     @Override
     public void stop(Runnable callback) {
-        try {
-            lifecycle.shutdown();
-        } finally {
-            callback.run();
-        }
+        lifecycle.stopAsync(callback);
     }
 
     @Override
@@ -291,6 +328,65 @@ public class DynamicThreadPoolManagerImpl implements DynamicThreadPoolManager,
     @Override
     public int getPhase() {
         return Integer.MAX_VALUE;
+    }
+
+    /** 对运维显式暴露真实生命周期状态，不与 Spring isRunning 语义混用。 */
+    public String getLifecycleState() {
+        return state.get().name();
+    }
+
+    String recoveryMonitorState() {
+        ScheduledFuture<?> future = recoveryMonitorFuture;
+        if (future == null) {
+            recoveryMonitorUnhealthy = state.get() == ManagerState.RUNNING;
+            return "UNAVAILABLE";
+        }
+        if (future.isCancelled()) {
+            recoveryMonitorUnhealthy = state.get() == ManagerState.RUNNING;
+            return "CANCELLED";
+        }
+        if (future.isDone()) {
+            recoveryMonitorUnhealthy = true;
+            return "FAILED";
+        }
+        if (recoveryScheduler instanceof ThreadPoolExecutor
+                && ((ThreadPoolExecutor) recoveryScheduler).getQueue().size() > 0
+                && ((ThreadPoolExecutor) recoveryScheduler).getPoolSize() == 0) {
+            recoveryMonitorUnhealthy = true;
+            return "STRANDED";
+        }
+        long now = System.nanoTime();
+        if (recoveryMonitorHeartbeat.isStalled(now, monitorStallMillis)
+                || timeoutSentinelHeartbeat.isStalled(now, monitorStallMillis)) {
+            recoveryMonitorUnhealthy = true;
+            return "STALLED";
+        }
+        recoveryMonitorUnhealthy = false;
+        return "RUNNING";
+    }
+
+    boolean isRecoveryMonitorUnhealthy() {
+        return recoveryMonitorUnhealthy;
+    }
+
+    void refreshRecoveryMonitorHealth() {
+        recoveryMonitorState();
+    }
+
+    boolean observeManagedShutdown(String phase) {
+        if (managedThreadShutdownSignal.get()) {
+            return true;
+        }
+        if (!managedThreadShutdownProbeAvailable) {
+            return false;
+        }
+        if (!managedThreadShutdownProbe.isCurrentThreadShutdown()) {
+            return false;
+        }
+        if (managedThreadShutdownSignal.compareAndSet(false, true)) {
+            lifecycle.requestManagedShutdown(phase);
+        }
+        return true;
     }
 
     private boolean beginSubmission() {

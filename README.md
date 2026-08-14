@@ -115,6 +115,12 @@ dynamic:
       shutdown-await-millis: 60000
       timeout-scheduler-threads: 1
       completion-capacity: 0    # 0 = 按 max-size + queue-capacity 自动推导
+      monitor-stall-millis: 30000
+      task-relationship:
+        parent-child-scope-enabled: false
+        blocking-wait-protection-enabled: false
+        allowed-wait-directions:
+          - smart-coordinator->smart-worker
       redis:
         host: 127.0.0.1
         port: 6379
@@ -160,11 +166,23 @@ if (sub.isAccepted()) {
 | `shutdown-await-millis` | long | `60000` | 停机等待线程池结束的总时间(ms) |
 | `timeout-scheduler-threads` | int | `1` | 超时检查调度线程数，范围 1~16 |
 | `completion-capacity` | int | `0` | 结果发布许可总容量；`0` 按所有池的 `max-size + queue-capacity` 自动推导，硬上限 65536 |
+| `monitor-stall-millis` | long | `30000` | 恢复巡检或超时哨兵一轮执行超过该时间后报告 `STALLED`，必须大于 0 |
 | `performance.resizable-queue-implementation` | string | `LOCKED` | 可伸缩队列后端；`LOCKED` 为默认稳定实现，`PERMIT` 仅用于实验 |
 | `require-managed-thread-factory` | boolean | `false` | 是否强制要求容器受管线程工厂；TongWeb 可设为 `true` |
 | `require-managed-scheduled-executor` | boolean | `false` | 是否强制要求容器受管调度器；TongWeb 可设为 `true` |
 | `managed-thread-factory-jndi` | string | `java:comp/DefaultManagedThreadFactory` | 受管线程工厂 JNDI 名称 |
 | `managed-scheduled-executor-jndi` | string | `java:comp/DefaultManagedScheduledExecutorService` | 恢复巡检调度器 JNDI 名称 |
+
+### 任务关系（`dynamic.thread.pool.task-relationship.*`）
+
+| 配置项 | 默认 | 说明 |
+|--------|------|------|
+| `parent-child-scope-enabled` | `false` | 启用后，任务内提交的直接子任务加入父任务作用域；父任务结束或取消时取消仍在运行的子任务 |
+| `blocking-wait-protection-enabled` | `false` | 拦截任务线程和完成线程中的不安全 `Future.get/join`；派生的 `CompletableFuture` 阶段继承同一等待域 |
+| `allowed-wait-directions` | `smart-coordinator->smart-worker` | 允许的同代线程池阻塞等待方向，格式为 `源池->目标池`；未列出的方向会抛出 `IllegalStateException` |
+
+两项任务关系能力默认关闭，以保持原有非结构化任务语义和默认提交热路径。建议只允许从上游协调池等待下游
+工作池，不要配置反向边；同池等待也默认禁止，因为在线程数耗尽时容易形成饥饿死锁。
 
 `completion-capacity=0` 会让结果发布容量与已配置业务池的最大在途容量一致，避免旧版固定 64
 许可提前返回 `BUSY`。较大的容量会允许更多 `TaskHandle` 和 Future 同时留在内存中；如果业务更重视
@@ -217,6 +235,21 @@ if (sub.isAccepted()) {
 
 `PERMIT` 后端通过容量许可账本实现在线扩缩容，默认不启用；发生异常或性能不达标时，将配置退回
 `LOCKED` 并滚动重启即可回滚。
+
+### 可靠性状态语义
+
+- 结果发布被停机、完成线程池拒绝或上下文清理失败放弃时，返回的 Future 会立即进入取消型异常终态；
+  `isDone()` 与 `isCancelled()` 均为 `true`，`get/join` 的原因是 `ResultPublicationAbandonedException`，
+  不会留下永久等待的 Future。
+- 自有调度器不会吞掉周期任务抛出的 `Error`：对应 `ScheduledFuture` 结束，`Error` 继续到线程边界，
+  调度器会补建工作线程。容器注入的受管调度器如何替换线程仍由容器实现负责。
+- Spring 的 `stop(Runnable)` 只发起异步收敛，回调仅在全部自有资源、在途提交、任务和结果许可都完成
+  收敛后执行。超时或异常时状态为 `STOP_FAILED`，保留回调并允许后续 `stop` 重试；不能把它当作
+  已停机成功。
+- `CompletionSnapshot.recoveryMonitorState` 可报告 `RUNNING`、`STALLED`、`FAILED`、`CANCELLED`、
+  `STRANDED` 或 `UNAVAILABLE`。检测到不健康状态后新提交会快速返回 `BUSY`，避免继续扩大故障面。
+- 检测到 `jakarta.enterprise.concurrent.ManagedExecutors` 或 `javax.enterprise.concurrent.ManagedExecutors`
+  时，空闲工作线程会周期检查容器停机标志；TongWeb 触发受管线程停机后，管理器关闭接纳并异步收敛。
 
 ---
 

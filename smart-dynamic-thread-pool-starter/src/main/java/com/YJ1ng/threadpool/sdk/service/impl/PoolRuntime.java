@@ -60,6 +60,7 @@ final class PoolRuntime {
 
     private static int queueCapacity(ThreadPoolExecutor executor) {
         java.util.concurrent.BlockingQueue<Runnable> queue = executor.getQueue();
+        queue = WorkQueueFactory.unwrap(queue);
         if (queue instanceof CapacityAdjustableQueue) {
             return ((CapacityAdjustableQueue) queue).getCapacity();
         }

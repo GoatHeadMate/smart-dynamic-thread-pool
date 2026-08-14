@@ -22,6 +22,7 @@ public final class CompletionSnapshot {
     private final long recoverySuccessCount;
     private final long recoveryFailureCount;
     private final int recoveryConsecutiveFailures;
+    private final String recoveryMonitorState;
 
     public CompletionSnapshot(int poolSize,
                               int maximumPoolSize,
@@ -45,7 +46,7 @@ public final class CompletionSnapshot {
                               long abandonedCount) {
         this(poolSize, maximumPoolSize, activeCount, queueSize, queueRemainingCapacity,
                 availablePermits, handoffRetryCount, fallbackCount, abandonedCount,
-                "UNAVAILABLE", 0L, 0L, 0L, 0);
+                "UNAVAILABLE", 0L, 0L, 0L, 0, "UNAVAILABLE");
     }
 
     public CompletionSnapshot(int poolSize,
@@ -62,6 +63,27 @@ public final class CompletionSnapshot {
                               long recoverySuccessCount,
                               long recoveryFailureCount,
                               int recoveryConsecutiveFailures) {
+        this(poolSize, maximumPoolSize, activeCount, queueSize, queueRemainingCapacity,
+                availablePermits, handoffRetryCount, fallbackCount, abandonedCount,
+                recoveryState, recoveryAttemptCount, recoverySuccessCount,
+                recoveryFailureCount, recoveryConsecutiveFailures, "UNAVAILABLE");
+    }
+
+    public CompletionSnapshot(int poolSize,
+                              int maximumPoolSize,
+                              int activeCount,
+                              int queueSize,
+                              int queueRemainingCapacity,
+                              int availablePermits,
+                              long handoffRetryCount,
+                              long fallbackCount,
+                              long abandonedCount,
+                              String recoveryState,
+                              long recoveryAttemptCount,
+                              long recoverySuccessCount,
+                              long recoveryFailureCount,
+                              int recoveryConsecutiveFailures,
+                              String recoveryMonitorState) {
         this.poolSize = poolSize;
         this.maximumPoolSize = maximumPoolSize;
         this.activeCount = activeCount;
@@ -76,6 +98,7 @@ public final class CompletionSnapshot {
         this.recoverySuccessCount = recoverySuccessCount;
         this.recoveryFailureCount = recoveryFailureCount;
         this.recoveryConsecutiveFailures = recoveryConsecutiveFailures;
+        this.recoveryMonitorState = recoveryMonitorState;
     }
 
     public int getPoolSize() {
@@ -135,5 +158,10 @@ public final class CompletionSnapshot {
 
     public int getRecoveryConsecutiveFailures() {
         return recoveryConsecutiveFailures;
+    }
+
+    /** 全局巡检状态：RUNNING、STALLED、STRANDED、FAILED、CANCELLED 或 UNAVAILABLE。 */
+    public String getRecoveryMonitorState() {
+        return recoveryMonitorState;
     }
 }

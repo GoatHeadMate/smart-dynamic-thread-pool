@@ -5,6 +5,7 @@ import com.YJ1ng.threadpool.sdk.common.queue.PermitResizableBlockingQueue;
 import com.YJ1ng.threadpool.sdk.common.queue.ResizableQueueImplementation;
 import com.YJ1ng.threadpool.sdk.domain.PoolDefinition;
 import com.YJ1ng.threadpool.sdk.domain.QueueType;
+import com.YJ1ng.threadpool.sdk.service.impl.container.ManagedShutdownAwareBlockingQueue;
 
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -31,6 +32,7 @@ final class WorkQueueFactory {
     }
 
     static int capacity(BlockingQueue<?> queue) {
+        queue = unwrap(queue);
         if (queue instanceof com.YJ1ng.threadpool.sdk.common.queue.CapacityAdjustableQueue) {
             return ((com.YJ1ng.threadpool.sdk.common.queue.CapacityAdjustableQueue) queue)
                     .getCapacity();
@@ -42,10 +44,12 @@ final class WorkQueueFactory {
     }
 
     static boolean isResizable(BlockingQueue<?> queue) {
+        queue = unwrap(queue);
         return queue instanceof com.YJ1ng.threadpool.sdk.common.queue.CapacityAdjustableQueue;
     }
 
     static String typeName(BlockingQueue<?> queue) {
+        queue = unwrap(queue);
         if (queue instanceof SynchronousQueue) {
             return QueueTypeName.SYNCHRONOUS;
         }
@@ -56,6 +60,14 @@ final class WorkQueueFactory {
             return QueueTypeName.RESIZABLE;
         }
         return queue.getClass().getSimpleName();
+    }
+
+    @SuppressWarnings("unchecked")
+    static <E> BlockingQueue<E> unwrap(BlockingQueue<E> queue) {
+        if (queue instanceof ManagedShutdownAwareBlockingQueue) {
+            return ((ManagedShutdownAwareBlockingQueue<E>) queue).getDelegate();
+        }
+        return queue;
     }
 
     static final class QueueTypeName {

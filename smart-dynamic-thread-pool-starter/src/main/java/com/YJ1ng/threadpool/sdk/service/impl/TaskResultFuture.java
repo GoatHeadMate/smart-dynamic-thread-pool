@@ -1,9 +1,16 @@
 package com.YJ1ng.threadpool.sdk.service.impl;
 
+import com.YJ1ng.threadpool.sdk.domain.ResultPublicationAbandonedException;
+import com.YJ1ng.threadpool.sdk.domain.TaskRelationshipPolicy;
+import com.YJ1ng.threadpool.sdk.service.impl.context.TaskExecutionContexts;
+
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 /**
@@ -13,7 +20,7 @@ import java.util.function.Supplier;
  * 同时禁止调用方通过 {@code complete}/{@code completeAsync}/{@code obtrude} 伪造任务结果。任务结束后会切断到管理器的引用链，
  * 避免已完成 Future 长期持有任务句柄。</p>
  */
-public final class TaskResultFuture<T> extends CompletableFuture<T> {
+public class TaskResultFuture<T> extends CompletableFuture<T> {
 
     private static final VarHandle CONTROLLER;
     private static final VarHandle DIRECT_CANCELLATION_CLAIMED;
@@ -41,6 +48,18 @@ public final class TaskResultFuture<T> extends CompletableFuture<T> {
         this.controller = controller;
     }
 
+    static <T> TaskResultFuture<T> create(CancellationController controller,
+                                          Object ownerGenerationIdentity,
+                                          String ownerPoolName,
+                                          TaskRelationshipPolicy relationshipPolicy) {
+        if (relationshipPolicy != null
+                && relationshipPolicy.isBlockingWaitProtectionEnabled()) {
+            return new DirectionGuardedTaskResultFuture<T>(controller,
+                    ownerGenerationIdentity, ownerPoolName, relationshipPolicy);
+        }
+        return new TaskResultFuture<T>(controller);
+    }
+
     @Override
     public boolean cancel(boolean mayInterruptIfRunning) {
         CancellationController current = controller;
@@ -48,7 +67,7 @@ public final class TaskResultFuture<T> extends CompletableFuture<T> {
             return current.cancel(mayInterruptIfRunning, false);
         }
         if (isAbandoned()) {
-            return cancelDirect(mayInterruptIfRunning) || isCancelled();
+            return true;
         }
         return isCancelled();
     }
@@ -60,7 +79,7 @@ public final class TaskResultFuture<T> extends CompletableFuture<T> {
             return current.cancel(mayInterruptIfRunning, true);
         }
         if (isAbandoned()) {
-            return cancelDirect(mayInterruptIfRunning) || isCancelled();
+            return true;
         }
         return isCancelled();
     }
@@ -143,13 +162,19 @@ public final class TaskResultFuture<T> extends CompletableFuture<T> {
         return result;
     }
 
-    /** 原子标记结果发布已被放弃，避免停机时把用户回调执行在关闭线程。 */
-    boolean tryMarkAbandoned() {
+    /** 取得放弃权后立即写入取消终态，不留下永久未完成 Future。 */
+    boolean tryCompleteAbandoned(String reason, Throwable cause) {
+        ResultPublicationAbandonedException abandonment =
+                new ResultPublicationAbandonedException(reason, cause);
         if (!PUBLICATION_STATE.compareAndSet(this, ResultPublicationState.PENDING,
                 ResultPublicationState.ABANDONED)) {
             return false;
         }
-        detachController();
+        try {
+            super.completeExceptionally(abandonment);
+        } finally {
+            detachController();
+        }
         return true;
     }
 
@@ -161,7 +186,7 @@ public final class TaskResultFuture<T> extends CompletableFuture<T> {
         while (true) {
             ResultPublicationState current = publicationState;
             if (current == ResultPublicationState.PUBLISHING) {
-                return true;
+                return false;
             }
             if (current == ResultPublicationState.ABANDONED) {
                 return false;
@@ -181,5 +206,117 @@ public final class TaskResultFuture<T> extends CompletableFuture<T> {
 
     private void detachController() {
         controller = null;
+    }
+
+    private static void rejectUnsafeBlockingWait(
+            CompletableFuture<?> future,
+            Object ownerGenerationIdentity,
+            String ownerPoolName,
+            TaskRelationshipPolicy relationshipPolicy) {
+        if (TaskExecutionContexts.isCompletionThread()) {
+            throw new IllegalStateException(
+                    "a smart completion thread must not wait for a smart Future");
+        }
+        if (future.isDone() || !relationshipPolicy.isBlockingWaitProtectionEnabled()) {
+            return;
+        }
+        TaskExecutionContexts.TaskContext current = TaskExecutionContexts.currentTask();
+        if (current != null && !current.canWaitFor(
+                ownerGenerationIdentity, ownerPoolName, relationshipPolicy)) {
+            throw new IllegalStateException(
+                    "unsafe smart Future wait direction: sourcePool="
+                            + current.getPoolName() + ", targetPool=" + ownerPoolName
+                            + ", allowed=" + relationshipPolicy.getAllowedWaitDirections());
+        }
+    }
+
+    /** 只在显式启用方向保护时分配并携带等待域。 */
+    private static final class DirectionGuardedTaskResultFuture<T>
+            extends TaskResultFuture<T> {
+        private final Object ownerGenerationIdentity;
+        private final String ownerPoolName;
+        private final TaskRelationshipPolicy relationshipPolicy;
+
+        private DirectionGuardedTaskResultFuture(CancellationController controller,
+                                                 Object ownerGenerationIdentity,
+                                                 String ownerPoolName,
+                                                 TaskRelationshipPolicy relationshipPolicy) {
+            super(controller);
+            this.ownerGenerationIdentity = ownerGenerationIdentity;
+            this.ownerPoolName = ownerPoolName;
+            this.relationshipPolicy = relationshipPolicy;
+        }
+
+        @Override
+        public T get() throws InterruptedException, ExecutionException {
+            rejectUnsafeBlockingWait(this, ownerGenerationIdentity,
+                    ownerPoolName, relationshipPolicy);
+            return super.get();
+        }
+
+        @Override
+        public T get(long timeout, TimeUnit unit)
+                throws InterruptedException, ExecutionException, TimeoutException {
+            rejectUnsafeBlockingWait(this, ownerGenerationIdentity,
+                    ownerPoolName, relationshipPolicy);
+            return super.get(timeout, unit);
+        }
+
+        @Override
+        public T join() {
+            rejectUnsafeBlockingWait(this, ownerGenerationIdentity,
+                    ownerPoolName, relationshipPolicy);
+            return super.join();
+        }
+
+        @Override
+        public <U> CompletableFuture<U> newIncompleteFuture() {
+            return new DirectionGuardedDependentFuture<U>(ownerGenerationIdentity,
+                    ownerPoolName, relationshipPolicy);
+        }
+    }
+
+    /** 启用方向保护时，派生阶段继承相同等待域。 */
+    private static final class DirectionGuardedDependentFuture<T>
+            extends CompletableFuture<T> {
+        private final Object ownerGenerationIdentity;
+        private final String ownerPoolName;
+        private final TaskRelationshipPolicy relationshipPolicy;
+
+        private DirectionGuardedDependentFuture(Object ownerGenerationIdentity,
+                                                String ownerPoolName,
+                                                TaskRelationshipPolicy relationshipPolicy) {
+            this.ownerGenerationIdentity = ownerGenerationIdentity;
+            this.ownerPoolName = ownerPoolName;
+            this.relationshipPolicy = relationshipPolicy;
+        }
+
+        @Override
+        public T get() throws InterruptedException, ExecutionException {
+            rejectUnsafeBlockingWait(this, ownerGenerationIdentity,
+                    ownerPoolName, relationshipPolicy);
+            return super.get();
+        }
+
+        @Override
+        public T get(long timeout, TimeUnit unit)
+                throws InterruptedException, ExecutionException, TimeoutException {
+            rejectUnsafeBlockingWait(this, ownerGenerationIdentity,
+                    ownerPoolName, relationshipPolicy);
+            return super.get(timeout, unit);
+        }
+
+        @Override
+        public T join() {
+            rejectUnsafeBlockingWait(this, ownerGenerationIdentity,
+                    ownerPoolName, relationshipPolicy);
+            return super.join();
+        }
+
+        @Override
+        public <U> CompletableFuture<U> newIncompleteFuture() {
+            return new DirectionGuardedDependentFuture<U>(ownerGenerationIdentity,
+                    ownerPoolName, relationshipPolicy);
+        }
     }
 }

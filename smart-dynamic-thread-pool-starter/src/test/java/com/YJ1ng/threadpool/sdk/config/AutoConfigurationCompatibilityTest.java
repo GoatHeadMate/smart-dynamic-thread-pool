@@ -85,6 +85,30 @@ class AutoConfigurationCompatibilityTest {
     }
 
     @Test
+    void bindsMonitorAndTaskRelationshipSafetyOptions() {
+        contextRunner
+                .withPropertyValues(
+                        "dynamic.thread.pool.enabled=false",
+                        "dynamic.thread.pool.monitor-stall-millis=12345",
+                        "dynamic.thread.pool.task-relationship.parent-child-scope-enabled=true",
+                        "dynamic.thread.pool.task-relationship.blocking-wait-protection-enabled=true",
+                        "dynamic.thread.pool.task-relationship.allowed-wait-directions[0]=coordinator->worker",
+                        "dynamic.thread.pool.pools.worker.core-size=1",
+                        "dynamic.thread.pool.pools.worker.max-size=1",
+                        "dynamic.thread.pool.pools.worker.queue-capacity=2")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    DynamicThreadPoolAutoProperties properties =
+                            context.getBean(DynamicThreadPoolAutoProperties.class);
+                    assertThat(properties.getMonitorStallMillis()).isEqualTo(12345L);
+                    assertThat(properties.getTaskRelationship().isParentChildScopeEnabled()).isTrue();
+                    assertThat(properties.getTaskRelationship().isBlockingWaitProtectionEnabled()).isTrue();
+                    assertThat(properties.getTaskRelationship().getAllowedWaitDirections())
+                            .containsExactly("coordinator->worker");
+                });
+    }
+
+    @Test
     void keepsGenericLegacyConfigurationPrefixUsable() {
         contextRunner
                 .withPropertyValues(

@@ -9,6 +9,9 @@ import com.YJ1ng.threadpool.sdk.domain.TaskOptions;
 import com.YJ1ng.threadpool.sdk.domain.AdmissionMode;
 import com.YJ1ng.threadpool.sdk.domain.TaskPriority;
 import com.YJ1ng.threadpool.sdk.domain.TaskRecoveryHints;
+import com.YJ1ng.threadpool.sdk.service.impl.context.ChildTaskScope;
+import com.YJ1ng.threadpool.sdk.service.impl.context.TaskExecutionContexts;
+import com.YJ1ng.threadpool.sdk.service.impl.scheduler.ErrorCapturingScheduledCommand;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -90,7 +93,8 @@ final class TaskSubmitter {
         }
         if (runtime.recovery.isStranded()
                 || isStranded(manager.core.timeoutRecovery)
-                || isStranded(manager.core.completionRecovery)) {
+                || isStranded(manager.core.completionRecovery)
+                || manager.isRecoveryMonitorUnhealthy()) {
             runtime.rejectedTaskCount.incrementAndGet();
             return Submission.rejected(SubmitStatus.BUSY, normalizedPoolName, businessKey,
                     "executor has queued work but no live worker");
@@ -103,10 +107,20 @@ final class TaskSubmitter {
 
         long timeoutMillis = ManagerUtils.resolveTimeout(options, runtime.defaultTimeoutMillis);
         final Map<String, String> callerMdc = ManagerUtils.copyMdc();
+        final Object generationIdentity = manager.generationIdentity;
+        ChildTaskScope parentScope = null;
+        if (manager.relationshipPolicy.isParentChildScopeEnabled()) {
+            TaskExecutionContexts.TaskContext submittingTask = TaskExecutionContexts.currentTask();
+            if (submittingTask != null && submittingTask.belongsTo(generationIdentity)) {
+                parentScope = submittingTask.getChildScope();
+            }
+        }
 
-        final TaskHandle<T> handle = new TaskHandle<T>(manager.taskEngine, runtime, normalizedPoolName,
-                taskName, businessKey, internalKey, recoveryHints(options, priority));
-        TaskResultFuture<T> future = new TaskResultFuture<T>(handle);
+        final TaskHandle<T> handle = TaskHandle.create(manager.taskEngine, runtime, normalizedPoolName,
+                taskName, businessKey, internalKey, recoveryHints(options, priority),
+                generationIdentity, manager.relationshipPolicy, parentScope);
+        TaskResultFuture<T> future = TaskResultFuture.create(handle, generationIdentity,
+                normalizedPoolName, manager.relationshipPolicy);
         handle.setResultFuture(future);
         handle.setCompletionPermit(runtime.completionPermits);
 
@@ -130,6 +144,23 @@ final class TaskSubmitter {
             manager.core.runningTasks.put(internalKey, handle);
         }
 
+        if (!handle.registerWithParent()) {
+            java.util.concurrent.CancellationException parentClosed =
+                    new java.util.concurrent.CancellationException(
+                            "parent smart task scope is already closed");
+            handle.claimOutcome(TaskOutcome.CANCELLED);
+            handle.tryCancelQueued();
+            manager.publisher.finishHandle(handle);
+            try {
+                future.completeFailureDirect(parentClosed);
+            } finally {
+                handle.releaseCompletionPermit();
+            }
+            runtime.rejectedTaskCount.incrementAndGet();
+            return Submission.rejected(SubmitStatus.BUSY, normalizedPoolName, businessKey,
+                    "parent smart task scope is no longer active");
+        }
+
         String submissionStage = "timeout-scheduler";
         try {
             if (timeoutMillis > 0L && !future.isDone()) {
@@ -137,12 +168,13 @@ final class TaskSubmitter {
                 if (scheduler == null) {
                     throw new RejectedExecutionException("timeout scheduler is unavailable");
                 }
-                ScheduledFuture<?> timeoutFuture = scheduler.schedule(new Runnable() {
+                ScheduledFuture<?> timeoutFuture = scheduler.schedule(
+                        new ErrorCapturingScheduledCommand(new Runnable() {
                     @Override
                     public void run() {
                         manager.taskEngine.executeTimeoutTask(runtime, handle, timeoutMillis);
                     }
-                }, timeoutMillis, TimeUnit.MILLISECONDS);
+                }), timeoutMillis, TimeUnit.MILLISECONDS);
                 handle.setTimeoutFuture(timeoutFuture);
             }
 
