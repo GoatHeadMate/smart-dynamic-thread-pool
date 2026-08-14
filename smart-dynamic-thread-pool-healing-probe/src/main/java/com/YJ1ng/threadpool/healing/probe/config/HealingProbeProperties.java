@@ -94,7 +94,8 @@ public class HealingProbeProperties {
     public static class ControlPlaneProperties {
         private boolean enabled;
         private String endpoint;
-        private Duration requestTimeout = Duration.ofSeconds(5);
+        /** Must exceed the control-plane Harness whole-call budget plus transport overhead. */
+        private Duration requestTimeout = Duration.ofSeconds(20);
         private Duration dispatchCooldown = Duration.ofSeconds(60);
         private boolean autoExecuteCommands;
 

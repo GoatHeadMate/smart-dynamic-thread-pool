@@ -373,3 +373,12 @@ curl -X POST "http://localhost:8089/api/v1/dynamic/thread/pool/update_thread_poo
 ```
 
 修改后示例应用日志会打印 `dynamic thread pool adjust: pool=order-worker, core=10, max=20, queue=200`，再次查询列表可见新配置已生效。
+
+## 十三、线程池自动诊断与自愈详细设计
+
+本项目后续可在现有线程池数据面之上增加独立的 AgentScope 自愈控制面。设计文档见
+[智能线程池自动诊断与自愈系统详细设计](docs/agent-self-healing-design.md)。
+
+设计原则是：AgentScope 负责诊断和生成结构化修复计划，确定性策略负责安全校验，
+线程池执行器或外部运行平台负责实际恢复。核心 Starter 不直接依赖 AgentScope，避免
+模型服务不可用时影响基础任务执行。

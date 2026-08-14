@@ -16,7 +16,7 @@ public class HealingAgentAutoConfiguration {
 
     @Bean
     HealingEvidenceStore healingEvidenceStore(HealingAgentProperties properties) {
-        return new HealingEvidenceStore(properties.getMaxEvidenceItems());
+        return new HealingEvidenceStore(properties.getMaxEvidenceItems(), properties.getEvidenceTtl());
     }
 
     @Bean(destroyMethod = "close")

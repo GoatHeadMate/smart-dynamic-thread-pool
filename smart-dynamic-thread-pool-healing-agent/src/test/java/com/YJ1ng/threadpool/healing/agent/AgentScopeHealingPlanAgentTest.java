@@ -8,12 +8,14 @@ import com.YJ1ng.threadpool.healing.contract.Incident;
 import com.YJ1ng.threadpool.healing.contract.IncidentSeverity;
 import com.YJ1ng.threadpool.healing.contract.IncidentStatus;
 import com.YJ1ng.threadpool.healing.contract.IncidentType;
+import io.agentscope.core.model.Model;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 class AgentScopeHealingPlanAgentTest {
 
@@ -32,6 +34,25 @@ class AgentScopeHealingPlanAgentTest {
             assertThat(plan.getActions()).singleElement()
                     .extracting(action -> action.getAction().name())
                     .isEqualTo("ESCALATE_TO_HUMAN");
+            assertThat(agent.stateSessionCount()).isZero();
+        } finally {
+            agent.close();
+        }
+    }
+
+    @Test
+    void harnessBuildsWithOnlyTheApprovedReadTools() {
+        HealingAgentProperties properties = new HealingAgentProperties();
+        properties.setEnabled(true);
+        Model model = mock(Model.class);
+        AgentScopeHealingPlanAgent agent = new AgentScopeHealingPlanAgent(
+                properties, new HealingEvidenceStore(10), model);
+        try {
+            assertThat(agent.configuredToolNames())
+                    .containsExactlyInAnyOrder(
+                            "get_current_incident_evidence",
+                            "get_current_recovery_history");
+            assertThat(agent.stateSessionCount()).isZero();
         } finally {
             agent.close();
         }

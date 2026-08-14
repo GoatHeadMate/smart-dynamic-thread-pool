@@ -7,8 +7,17 @@ dynamic:
           mode: ${HEALING_AGENT_MODE:observe}
           model: ${HEALING_AGENT_MODEL:dashscope:qwen-plus}
           max-iters: ${HEALING_AGENT_MAX_ITERS:4}
-          timeout: ${HEALING_AGENT_TIMEOUT:20s}
+          timeout: ${HEALING_AGENT_TIMEOUT:15s}
+          model-timeout: ${HEALING_AGENT_MODEL_TIMEOUT:8s}
+          tool-timeout: ${HEALING_AGENT_TOOL_TIMEOUT:1s}
+          model-max-attempts: ${HEALING_AGENT_MODEL_MAX_ATTEMPTS:1}
+          tool-max-attempts: ${HEALING_AGENT_TOOL_MAX_ATTEMPTS:1}
+          max-concurrent-calls: ${HEALING_AGENT_MAX_CONCURRENT_CALLS:4}
+          bulkhead-wait: ${HEALING_AGENT_BULKHEAD_WAIT:200ms}
+          max-model-calls: ${HEALING_AGENT_MAX_MODEL_CALLS:4}
+          max-tool-calls: ${HEALING_AGENT_MAX_TOOL_CALLS:8}
           max-evidence-items: ${HEALING_AGENT_MAX_EVIDENCE_ITEMS:100}
+          evidence-ttl: ${HEALING_AGENT_EVIDENCE_TTL:10m}
           command-signing-secret: ${HEALING_COMMAND_SIGNING_SECRET:}
           command-expiration: ${HEALING_COMMAND_EXPIRATION:30s}
           minimum-confidence: ${HEALING_MINIMUM_CONFIDENCE:80}

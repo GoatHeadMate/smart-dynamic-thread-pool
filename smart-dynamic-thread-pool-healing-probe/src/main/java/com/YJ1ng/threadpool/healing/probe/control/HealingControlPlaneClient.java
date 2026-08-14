@@ -68,7 +68,7 @@ public final class HealingControlPlaneClient
 
     private static Duration boundedTimeout(Duration timeout) {
         if (timeout == null || timeout.compareTo(Duration.ZERO) <= 0) {
-            return Duration.ofSeconds(5);
+            return Duration.ofSeconds(20);
         }
         return timeout.compareTo(Duration.ofMinutes(1)) > 0
                 ? Duration.ofMinutes(1) : timeout;

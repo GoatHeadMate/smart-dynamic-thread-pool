@@ -1,10 +1,11 @@
 package com.YJ1ng.threadpool.healing.agent.tool;
 
 import com.YJ1ng.threadpool.healing.agent.store.HealingEvidenceStore;
+import com.YJ1ng.threadpool.healing.agent.runtime.context.HealingCallContext;
 import com.YJ1ng.threadpool.healing.contract.EvidenceBundle;
 import com.YJ1ng.threadpool.healing.contract.RecoveryAttemptRecord;
+import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.tool.Tool;
-import io.agentscope.core.tool.ToolParam;
 
 import java.util.List;
 
@@ -17,19 +18,23 @@ public final class HealingReadTools {
         this.store = store;
     }
 
-    @Tool(name = "get_incident_evidence", strict = true, readOnly = true,
-            description = "Read the sanitized evidence bundle for an incident. It contains pool samples, JVM health, deadlock and bounded stack summaries.")
-    public EvidenceBundle getIncidentEvidence(
-            @ToolParam(name = "incident_id", required = true,
-                    description = "The incident identifier") String incidentId) {
-        return store.get(incidentId);
+    @Tool(name = "get_current_incident_evidence", strict = true, readOnly = true,
+            description = "Read the bounded sanitized evidence assigned to this diagnosis call. "
+                    + "The incident identity is fixed by the runtime context and cannot be supplied by the model.")
+    public EvidenceBundle getCurrentIncidentEvidence(RuntimeContext runtimeContext) {
+        HealingCallContext callContext = callContext(runtimeContext);
+        return callContext == null ? null : store.get(callContext.incidentId());
     }
 
-    @Tool(name = "get_recovery_history", strict = true, readOnly = true,
-            description = "Read previously attempted recovery actions for an incident. This is read-only audit data.")
-    public List<RecoveryAttemptRecord> getRecoveryHistory(
-            @ToolParam(name = "incident_id", required = true,
-                    description = "The incident identifier") String incidentId) {
-        return store.history(incidentId);
+    @Tool(name = "get_current_recovery_history", strict = true, readOnly = true,
+            description = "Read bounded recovery history for the incident assigned to this diagnosis call. "
+                    + "This is read-only audit data and the incident identity is fixed by the runtime context.")
+    public List<RecoveryAttemptRecord> getCurrentRecoveryHistory(RuntimeContext runtimeContext) {
+        HealingCallContext callContext = callContext(runtimeContext);
+        return callContext == null ? List.of() : store.history(callContext.incidentId());
+    }
+
+    private static HealingCallContext callContext(RuntimeContext runtimeContext) {
+        return runtimeContext == null ? null : runtimeContext.get(HealingCallContext.class);
     }
 }

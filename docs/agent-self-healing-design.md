@@ -6,8 +6,12 @@
 >
 > 基线环境：Java 17、Spring Boot 3.2.5
 >
-> 智能体框架：AgentScope Java 2.0.1，生产入口采用 `HarnessAgent`
-> 最后更新：2026-08-13
+> 智能体框架：当前依赖 AgentScope Java 2.0.1；统一使用受限能力的 `HarnessAgent`
+>
+> AgentScope 专项源码审计与最新运行时设计见
+> [agentscope-source-grounded-healing-redesign.md](agentscope-source-grounded-healing-redesign.md)。该文档对本文件第 7.1、12、16、19、24 节中涉及 AgentScope 默认行为的内容具有更高优先级。
+>
+> 最后更新：2026-08-14
 
 ## 1. 摘要
 
@@ -215,12 +219,13 @@ healing-contract <- admin
 ```
 
 `healing-agent` 必须作为独立 Spring Boot 应用构建，不继承当前业务应用的运行时依赖集合。AgentScope
-2.0 的 `HarnessAgent` 是生产级入口，它在内部组合 `ReActAgent` 推理核心并提供会话、工作区、权限、
-中间件和长任务运行能力；模型实例可通过字符串模型 ID 或明确的模型对象注入。DashScope、OpenAI
-等供应商实现由 `agentscope-extensions-model-*` 模块提供。本项目使用 Harness 生命周期和按事故隔离的
-`RuntimeContext`，但首版必须显式关闭文件系统、Shell、持久记忆、动态技能、子智能体和外部工具配置，
-只保留项目注册的只读证据工具。实施时必须用 Maven 编译、`dependency:tree` 和集成测试确认 Spring、Reactor、Jackson、
-Netty 与模型扩展依赖；不能把 AgentScope 依赖加入现有核心 Starter，也不能仅凭文档示例假定传递依赖完整。
+2.0 的 `HarnessAgent` 是在 `ReActAgent` 之上增加会话、工作区、权限、中间件和长任务能力的封装，
+并不是 AgentScope 2.0 强制的唯一入口；本项目基于统一生命周期和未来平台化扩展的需求，明确选择
+`HarnessAgent` 作为唯一 AgentScope 运行时。模型实例可通过字符串模型 ID 或明确的模型对象注入；
+DashScope、OpenAI 等供应商实现由 `agentscope-extensions-model-*` 模块提供。Harness 必须通过显式内存
+状态库、工具裁剪、权限、中间件和最终工具集合断言，只保留项目注册的只读证据工具。实施时必须使用指定 Maven 编译，并通过
+`dependency:tree` 和集成测试确认 Spring、Reactor、Jackson、Netty 与模型扩展依赖；不能把 AgentScope
+依赖加入现有核心 Starter，也不能仅凭文档示例假定传递依赖完整。
 
 ## 8. 核心领域模型
 
@@ -546,30 +551,15 @@ public final class HealingReadTools {
 }
 ```
 
-AgentScope 工具注册基线：
+AgentScope 工具注册基线已按源码审计结果修订，完整构建方式见专项文档第 6 节。实现必须同时满足：
 
-```java
-Toolkit toolkit = new Toolkit();
-toolkit.registerTool(new HealingReadTools(evidenceService, auditService));
-
-HarnessAgent agent = HarnessAgent.builder()
-        .name("thread-pool-diagnostic-agent")
-        .agentId("thread-pool-diagnostic-agent")
-        .sysPrompt(systemPrompt)
-        .model(model)
-        .toolkit(toolkit)
-        .maxIters(4)
-        .disableFilesystemTools()
-        .disableShellTool()
-        .disableMemoryTools()
-        .disableMemoryHooks()
-        .disableSessionPersistence()
-        .disableWorkspaceContext()
-        .disableSubagents()
-        .disableDynamicSkills()
-        .disableToolsConfig()
-        .build();
-```
+- 统一采用 `HarnessAgent`，不再维护直接 `ReActAgent` 运行时。
+- 显式使用 `InMemoryAgentStateStore`；`disableSessionPersistence()` 从 2.0 起是空操作，不能使用。
+- 配置 `DONT_ASK` 和两个只读工具的精确 ALLOW 规则。
+- 显式限制模型/工具超时、尝试次数和 ReAct 迭代数。
+- 构建后断言最终 Toolkit 只包含项目允许的只读工具。
+- 每次诊断使用唯一 Session，结束后删除 Store 状态和本地状态缓存。
+- 使用自定义中间件拦截未知工具；仅在结构化调用中额外允许临时 `generate_response`。
 
 不注册 `resizePool`、`cancelTask`、`restartInstance` 等变更工具。这比依赖提示词要求模型“不要乱调用”更可靠。
 
