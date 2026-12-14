@@ -7,8 +7,8 @@ import com.YJ1ng.threadpool.sdk.domain.CompletionSnapshot;
 import com.YJ1ng.threadpool.sdk.domain.PoolSnapshot;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
-import java.util.TreeSet;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 
@@ -48,7 +48,9 @@ final class PoolQuerySupport {
     }
 
     List<String> getPoolNames() {
-        return new ArrayList<String>(new TreeSet<String>(manager.pools.keySet()));
+        List<String> names = new ArrayList<String>(manager.pools.keySet());
+        Collections.sort(names);
+        return names;
     }
 
     PoolSnapshot getSnapshot(String poolName) {
